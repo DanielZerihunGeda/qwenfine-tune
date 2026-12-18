@@ -47,6 +47,7 @@ packages = ["src/qwenft"]
 line-length = 100
 target-version = "py311"
 src = ["src", "tests"]
+extend-exclude = [".claude"]
 
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "B", "UP", "SIM", "RUF"]
@@ -56,6 +57,7 @@ python_version = "3.11"
 strict = true
 files = ["src"]
 mypy_path = "src"
+exclude = ["^\\.claude/"]
 
 [[tool.mypy.overrides]]
 module = ["unsloth.*", "trl.*", "datasets.*", "mlflow.*", "vllm.*", "torch.*"]
@@ -63,4 +65,5 @@ ignore_missing_imports = true
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+norecursedirs = [".*", "*.egg", "build", "dist", "node_modules", "venv"]
 addopts = "-ra"
