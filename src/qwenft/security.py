@@ -36,6 +36,9 @@ def redact(text: str) -> str:
 
 
 def _redact_value(value: object) -> object:
+    if isinstance(value, bytes):
+        text = value.decode("utf-8", errors="surrogateescape")
+        return redact(text).encode("utf-8", errors="surrogateescape")
     if isinstance(value, str):
         return redact(value)
     if isinstance(value, Mapping):

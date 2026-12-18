@@ -1,0 +1,48 @@
+# OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:4318
+# MLFLOW_TRACKING_URI=http://127.0.0.1:5000
+services:
+  otel-collector:
+    image: otel/opentelemetry-collector-contrib:0.167.0@sha256:f563e1c93442c64c14b6922c9ec92ef611b74af509987e17014e685d64f2b8d0
+    command: ["--config=/etc/otelcol-contrib/config.yaml"]
+    volumes:
+      - ./collector.yml:/etc/otelcol-contrib/config.yaml:ro
+    ports:
+      - "127.0.0.1:4318:4318"
+    depends_on: [jaeger]
+
+  jaeger:
+    image: jaegertracing/all-in-one:1.76.0@sha256:ab6f1a1f0fb49ea08bcd19f6b84f6081d0d44b364b6de148e1798eb5816bacac
+    ports:
+      - "127.0.0.1:16686:16686"
+
+  prometheus:
+    image: prom/prometheus:v3.17.0@sha256:a6f2ddb4d32d78318cb4b13444db5bc15121785be19b74599ae1067a9a20761c
+    volumes:
+      - ./prometheus.yml:/etc/prometheus/prometheus.yml:ro
+    ports:
+      - "127.0.0.1:9090:9090"
+
+  grafana:
+    image: grafana/grafana:13.3.3@sha256:0446304a3080a17bd1a795e37471547791d04ca3a72f40279013202e04a61e64
+    volumes:
+      - ./grafana.yml:/etc/grafana/provisioning/datasources/qwenft.yml:ro
+    ports:
+      - "127.0.0.1:3000:3000"
+
+  mlflow:
+    image: ghcr.io/mlflow/mlflow:v3.18.2@sha256:fd627a926b12cc242fa12617b5709dfe3b272a842b85ede1d7117a3edd4ee5e7
+    command:
+      - mlflow
+      - server
+      - --host=0.0.0.0
+      - --port=5000
+      - --backend-store-uri=sqlite:////data/mlflow.db
+      - --serve-artifacts
+      - --artifacts-destination=/data/artifacts
+    volumes:
+      - mlflow-data:/data
+    ports:
+      - "127.0.0.1:5000:5000"
+
+volumes:
+  mlflow-data:
