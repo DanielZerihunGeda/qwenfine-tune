@@ -13,6 +13,7 @@ from qwenft.evaluation import (
     evaluate,
     extract_answer,
     load_task_set,
+    task_lineage,
 )
 
 
@@ -142,11 +143,20 @@ def test_pinned_test_subset_has_reproducible_ids_and_intact_math_answers(tmp_pat
         r"\frac{2}{3}",
     )
     assert load_task_set(cfg.data) == tasks
+    gsm_set, math_set = [subset.model_dump() for subset in task_lineage(tasks)]
+    assert {k: gsm_set[k] for k in ("dataset", "revision", "split")} == {
+        "dataset": "openai/gsm8k",
+        "revision": "740312add88f781978c0658806c59bc2815b9866",
+        "split": "test",
+    }
+    assert gsm_set["ids"][0] == "116" and len(gsm_set["ids"]) == 100
+    assert math_set["dataset"] == "HuggingFaceH4/MATH-500"
+    assert math_set["ids"][0] == "geometry/202.json" and len(math_set["ids"]) == 100
 
 
 def test_offline_mock_tasks_have_distinct_lineage_and_mixed_results():
     tasks = load_task_set(load_config("qwen3-14b").data, synthetic=True)
-    assert all(task.id.startswith("mock/") for task in tasks)
+    assert all(task.id.startswith("qwenft/mock@builtin/test/") for task in tasks)
     cfg = load_config("qwen3-14b")
     _, heldout = load_data(cfg.data, synthetic=True)
     assert evaluate(MockBackend(), cfg, heldout, tasks).exact_match == 0.5

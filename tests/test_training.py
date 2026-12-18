@@ -97,6 +97,9 @@ def test_clean_run_succeeds(run, tmp_path):
     assert set(data["final_eval"]) >= {"heldout_loss", "perplexity", "exact_match"}
     assert trained_steps() == list(range(1, 21))
     assert incidents(result.run_dir) == []
+    assert data["eval_tasks"] == [
+        {"dataset": "qwenft/mock", "revision": "builtin", "split": "test", "ids": ["1", "2"]}
+    ]
 
 
 def test_run_traces_steps_evals_and_checkpoints_under_one_root_span(run):

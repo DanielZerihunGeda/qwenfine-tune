@@ -26,7 +26,14 @@ from qwenft.checkpoints import Checkpoint, CheckpointStore
 from qwenft.config import ConfigError, RunConfig
 from qwenft.data import BatchIterator, Record, fingerprint, load_data
 from qwenft.degradation import DegradationMonitor, Trigger
-from qwenft.evaluation import EvalResult, EvaluationGate, Task, evaluate, load_task_set
+from qwenft.evaluation import (
+    EvalResult,
+    EvaluationGate,
+    Task,
+    evaluate,
+    load_task_set,
+    task_lineage,
+)
 from qwenft.files import write_text_atomic
 from qwenft.incidents import Incident, IncidentReporter
 from qwenft.observability import (
@@ -153,6 +160,7 @@ class Trainer:
             return previous.status
         if previous is None:
             self.manifest = RunManifest.create(self.cfg, self.run_id, self.data.fingerprints())
+            self.manifest.eval_tasks = task_lineage(self.data.tasks)
             self._write_config()
         else:
             self._continue(previous)

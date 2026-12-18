@@ -11,7 +11,7 @@ from typing import Protocol
 
 from qwenft.backends import Backend, Batch
 from qwenft.config import DataConfig, GateConfig, RunConfig
-from qwenft.observability import record_metrics, traced
+from qwenft.observability import EvalTaskSet, record_metrics, traced
 from qwenft.resilience import with_backoff
 
 
@@ -45,9 +45,24 @@ def extract_answer(response: str) -> str:
 
 @dataclass(frozen=True)
 class Task:
+    """id is "<dataset>@<revision>/<split>/<row id>"."""
+
     id: str
     question: str
     answer: str
+
+
+def task_lineage(tasks: Sequence[Task]) -> list[EvalTaskSet]:
+    """Group task ids by dataset, revision and split, in task order."""
+    subsets: dict[tuple[str, str, str], list[str]] = {}
+    for task in tasks:
+        dataset, _, rest = task.id.partition("@")
+        revision, split, row = rest.split("/", 2)
+        subsets.setdefault((dataset, revision, split), []).append(row)
+    return [
+        EvalTaskSet(dataset=dataset, revision=revision, split=split, ids=ids)
+        for (dataset, revision, split), ids in subsets.items()
+    ]
 
 
 @dataclass(frozen=True)
@@ -114,6 +129,7 @@ _GSM = "openai/gsm8k"
 _GSM_REVISION = "740312add88f781978c0658806c59bc2815b9866"
 _MATH = "HuggingFaceH4/MATH-500"
 _MATH_REVISION = "6e4ed1a2a79af7d8630a6b768ec859cb5af4d3be"
+_MOCK = "qwenft/mock@builtin/test"
 _Rows = Sequence[Mapping[str, str]]
 
 
@@ -136,7 +152,10 @@ def load_task_set(config: DataConfig, *, synthetic: bool = False) -> list[Task]:
     Local copies must hold the pinned revisions' test rows in their original order.
     """
     if synthetic:
-        return [Task("mock/1", "Repeat 125.", "125"), Task("mock/2", "What is 3 + 4?", "7")]
+        return [
+            Task(f"{_MOCK}/1", "Repeat 125.", "125"),
+            Task(f"{_MOCK}/2", "What is 3 + 4?", "7"),
+        ]
     if config.eval_tasks_dir is not None:
         local = Path(config.eval_tasks_dir)
         gsm, maths = _local_rows(local / "gsm8k.jsonl"), _local_rows(local / "math500.jsonl")

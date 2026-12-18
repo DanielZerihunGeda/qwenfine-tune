@@ -222,7 +222,7 @@ def evaluate(
 
     Prints the metrics and the gate decision as JSON. Exits 3 if the gate fails.
     """
-    from qwenft.evaluation import EvaluationGate
+    from qwenft.evaluation import EvaluationGate, task_lineage
     from qwenft.evaluation import evaluate as run_evaluation
     from qwenft.observability import setup_telemetry, shutdown
     from qwenft.training import RunData
@@ -237,7 +237,11 @@ def evaluate(
         finally:
             shutdown()
         gate = EvaluationGate(run.trained.gate).check(result)
-    report = {"metrics": result.metrics(), "gate": {"passed": gate.passed, "reasons": gate.reasons}}
+    report = {
+        "metrics": result.metrics(),
+        "gate": {"passed": gate.passed, "reasons": gate.reasons},
+        "tasks": [subset.model_dump() for subset in task_lineage(data.tasks)],
+    }
     typer.echo(json.dumps(report, indent=2))
     if not gate.passed:
         raise typer.Exit(DEGRADED)

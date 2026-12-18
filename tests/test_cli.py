@@ -347,6 +347,8 @@ def test_eval_reports_the_run_metrics_and_gate(tmp_path):
     report = json.loads(result.stdout)
     assert report["metrics"] == pytest.approx(run_json(tmp_path, "ok")["final_eval"])
     assert report["gate"] == {"passed": True, "reasons": []}
+    assert report["tasks"] == run_json(tmp_path, "ok")["eval_tasks"]
+    assert report["tasks"][0]["ids"]
 
 
 def test_eval_exits_3_when_the_gate_fails(tmp_path):

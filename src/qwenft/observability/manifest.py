@@ -99,6 +99,15 @@ class GateDecision(_Record):
     reasons: list[str]
 
 
+class EvalTaskSet(_Record):
+    """The pinned evaluation tasks drawn from one dataset split, by row id."""
+
+    dataset: str
+    revision: str
+    split: str
+    ids: list[str]
+
+
 class RunManifest(BaseModel):
     """Create inside the Run's root span."""
 
@@ -120,6 +129,7 @@ class RunManifest(BaseModel):
     oom_fallbacks: list[OOMFallback] = []
     skipped_windows: list[tuple[int, int]] = []
     resumed_from_step: int | None = None
+    eval_tasks: list[EvalTaskSet] = []
     final_eval: dict[str, float] | None = None
     gate: GateDecision | None = None
     export: dict[str, JsonValue] | None = None
