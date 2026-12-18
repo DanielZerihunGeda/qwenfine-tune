@@ -49,6 +49,14 @@ _log = logging.getLogger(__name__)
 CONFIG_FILE = "config.json"
 
 
+class RunFailedError(Exception):
+    """An error stopped a started Run, which is now marked FAILED with a critical Incident."""
+
+    def __init__(self, run_id: str, cause: Exception) -> None:
+        super().__init__(f"Run {run_id} FAILED: {type(cause).__name__}: {cause}")
+        self.run_id = run_id
+
+
 @dataclass(frozen=True)
 class RunData:
     train: Sequence[Record]
@@ -158,7 +166,7 @@ class Trainer:
                 self._finish(RunStatus.FAILED)
             except Exception:
                 _log.exception("Could not record the failure of Run %s", self.run_id)
-            raise
+            raise RunFailedError(self.run_id, exc) from exc
         except BaseException:
             self._finish(RunStatus.INTERRUPTED)
             raise

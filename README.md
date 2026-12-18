@@ -81,9 +81,9 @@ Exit codes:
 | Code | Meaning |
 | --- | --- |
 | 0 | Success. |
-| 1 | Any other error, for example a missing extra, a network failure, or an interrupted Run (resume it with the `--resume` id it prints). |
+| 1 | Any other error, for example a missing extra or a network failure before a Run starts, or an interrupted Run (resume it with the `--resume` id it prints). |
 | 2 | Config or input error: invalid `--set`, unknown model or Run, malformed batch input. Fix it, do not retry. |
-| 3 | The Run ended degraded (final Evaluation Gate failed) or failed, `eval` found the gate failing, or `export` was refused. |
+| 3 | The Run ended degraded (final Evaluation Gate failed) or failed, including on an error after it started (it is marked `FAILED` with a `critical` Incident), `eval` found the gate failing, or `export` was refused. |
 
 Secrets are read only from environment variables or Colab `userdata` (`HF_TOKEN`,
 `GH_TOKEN`, OTLP headers, MLflow credentials) and are redacted from all output, logs,

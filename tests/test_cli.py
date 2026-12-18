@@ -141,6 +141,34 @@ def test_out_of_memory_halves_the_batch_once(tmp_path):
     assert run_json(tmp_path, "oom")["oom_fallbacks"] == [{"step": 3, "batch": 1, "grad_accum": 8}]
 
 
+def test_fatal_error_fails_the_run_and_exits_3(tmp_path):
+    # Out of memory again at half the batch is fatal.
+    result = train(
+        tmp_path,
+        "--resume",
+        "fatal",
+        "--set",
+        "faults.oom_step=3",
+        "--set",
+        "faults.oom_threshold=0",
+    )
+
+    assert result.exit_code == 3, result.output
+    assert "FAILED" in result.stderr and "out of memory" in result.stderr
+    assert run_json(tmp_path, "fatal")["status"] == "FAILED"
+    (incident,) = incidents(tmp_path, "fatal")
+    assert incident["severity"] == "critical"
+
+
+def test_error_before_a_run_exists_exits_1(tmp_path):
+    # Without the cloud extra, an S3 Checkpoint store cannot be opened.
+    result = train(tmp_path, "--resume", "early", "--set", "checkpoint.uri=s3://bucket/ckpt")
+
+    assert result.exit_code == 1, result.output
+    assert "s3fs" in result.stderr
+    assert not (tmp_path / "runs" / "early" / "run.json").exists()
+
+
 def test_corrupt_latest_checkpoint_falls_back_to_the_previous_one(tmp_path):
     result = train(
         tmp_path,

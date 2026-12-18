@@ -22,6 +22,7 @@ from qwenft.config import ConfigError, RunConfig
 from qwenft.export import ExportRefusedError
 from qwenft.inference import BatchInputError
 from qwenft.security import redact
+from qwenft.training import RunFailedError
 
 if TYPE_CHECKING:
     from qwenft.backends import Backend
@@ -57,7 +58,7 @@ def _exit_codes() -> Iterator[None]:
         # A malformed batch input is like a config error: fix the input, do not retry.
         typer.echo(redact(f"Input error: {exc}"), err=True)
         raise typer.Exit(CONFIG_ERROR) from None
-    except ExportRefusedError as exc:
+    except (ExportRefusedError, RunFailedError) as exc:
         typer.echo(redact(str(exc)), err=True)
         raise typer.Exit(DEGRADED) from None
     except Exception as exc:
