@@ -5,7 +5,7 @@ import json
 import re
 from collections.abc import Mapping, Sequence
 from pathlib import Path
-from typing import Annotated, Literal
+from typing import Annotated, Literal, Self
 
 import yaml
 from pydantic import (
@@ -16,6 +16,7 @@ from pydantic import (
     PositiveFloat,
     PositiveInt,
     ValidationError,
+    model_validator,
 )
 
 Name = Annotated[str, Field(pattern=r"\S")]
@@ -146,11 +147,21 @@ class CheckpointConfig(_Config):
     keep_best: bool = True
 
 
+QuantMethod = Annotated[str, Field(pattern=r"^[A-Za-z0-9_]+$")]
+
+
 class ExportConfig(_Config):
     kind: Literal["lora", "merged_16bit", "gguf"] = "lora"
-    quantization: Name = "q4_k_m"
+    # GGUF quantization method, or several methods exported side by side.
+    quantization: QuantMethod | Annotated[list[QuantMethod], Field(min_length=1)] = "q4_k_m"
     push_to_hub: bool = False
     repo_id: Name | None = None
+
+    @model_validator(mode="after")
+    def _push_needs_repo(self) -> Self:
+        if self.push_to_hub and self.repo_id is None:
+            raise ValueError("export.push_to_hub requires export.repo_id")
+        return self
 
 
 class ObservabilityConfig(_Config):
