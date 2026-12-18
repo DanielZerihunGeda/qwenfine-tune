@@ -4,13 +4,14 @@ import json
 import math
 import re
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from random import Random
 from typing import Protocol
 
 from qwenft.backends import Backend, Batch
-from qwenft.config import DataConfig, GateConfig, RunConfig
+from qwenft.config import DataConfig, DegradationConfig, GateConfig, RunConfig
+from qwenft.degradation import EvalRegression
 from qwenft.observability import EvalTaskSet, record_metrics, traced
 from qwenft.resilience import with_backoff
 
@@ -185,9 +186,38 @@ class GateResult:
 @dataclass(frozen=True)
 class EvaluationGate:
     thresholds: GateConfig
+    degradation: DegradationConfig = field(default_factory=DegradationConfig)
 
-    def check(self, result: EvalResult | Mapping[str, object]) -> GateResult:
+    def check(
+        self, result: EvalResult | Mapping[str, object], *, best_eval: float | None = None
+    ) -> GateResult:
+        """best_eval is the best Checkpoint's primary metric, if any Checkpoint was evaluated."""
         values = result.metrics() if isinstance(result, EvalResult) else result
+        reasons = self._limits(values)
+        if self.thresholds.fail_on_regression and best_eval is not None:
+            reasons += self._regression(values, best_eval)
+        return GateResult(not reasons, reasons)
+
+    def _regression(self, values: Mapping[str, object], best_eval: float) -> list[str]:
+        """Reuse the eval-regression Degradation Trigger and its eval_drop_rel threshold."""
+        metric = self.degradation.primary_metric
+        value = values.get(metric)
+        if (
+            not isinstance(value, float | int)
+            or isinstance(value, bool)
+            or not math.isfinite(value)
+        ):
+            return []  # Missing or invalid metrics are reported by _limits.
+        detector = EvalRegression(self.degradation, best_eval=best_eval)
+        trigger = detector.observe_eval(0, {metric: float(value)})
+        if trigger is None:
+            return []
+        drop = self.degradation.eval_drop_rel
+        return [
+            f"{metric}={value} regressed more than {drop:g} from the best Checkpoint's {best_eval}"
+        ]
+
+    def _limits(self, values: Mapping[str, object]) -> list[str]:
         reasons = []
         for name, limit, direction in (
             ("heldout_loss", self.thresholds.max_heldout_loss, "max"),
@@ -214,4 +244,4 @@ class EvaluationGate:
                 continue
             if (direction == "max" and value > limit) or (direction == "min" and value < limit):
                 reasons.append(f"{name}={value} violates {direction}_{name}={limit}")
-        return GateResult(not reasons, reasons)
+        return reasons

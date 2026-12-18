@@ -208,3 +208,33 @@ def test_gate_blocks_invalid_metrics_even_with_default_thresholds(metric, bad_va
     decision = EvaluationGate(GateConfig()).check(metrics)
     assert not decision.passed
     assert metric in decision.reasons[0]
+
+
+@pytest.mark.parametrize(
+    ("primary", "best", "final", "passed"),
+    [
+        ("heldout_loss", 1.0, 1.05, True),  # Exactly the 5% eval_drop_rel limit.
+        ("heldout_loss", 1.0, 1.06, False),
+        ("heldout_loss", 1.0, 0.9, True),
+        ("heldout_loss", None, 9.0, True),  # No Checkpoint was evaluated before.
+        ("exact_match", 0.8, 0.76, True),
+        ("exact_match", 0.8, 0.75, False),
+    ],
+)
+def test_default_gate_fails_when_the_final_eval_regresses_from_the_best_checkpoint(
+    primary, best, final, passed
+):
+    cfg = load_config("qwen3-14b", {"degradation.primary_metric": primary})
+    metrics = EvalResult(1.0, 2.72, 0.8).metrics() | {primary: final}
+    decision = EvaluationGate(cfg.gate, cfg.degradation).check(metrics, best_eval=best)
+    assert decision.passed is passed
+    if not passed:
+        assert primary in decision.reasons[0] and "best Checkpoint" in decision.reasons[0]
+
+
+def test_gate_regression_check_can_be_turned_off():
+    cfg = load_config("qwen3-14b", {"gate.fail_on_regression": False})
+    decision = EvaluationGate(cfg.gate, cfg.degradation).check(
+        EvalResult(2.0, 7.39, 0.5), best_eval=1.0
+    )
+    assert decision.passed

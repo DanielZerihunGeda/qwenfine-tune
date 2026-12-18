@@ -41,6 +41,19 @@ def test_failing_gate_blocks_export_and_records_reason(run_dir: Path) -> None:
     assert recorded["reasons"] == refused.value.reasons
 
 
+def test_export_is_refused_when_the_final_eval_regressed_from_the_best_checkpoint(
+    run_dir: Path,
+) -> None:
+    manifest = obs.RunManifest.read(run_dir)
+    manifest.best_eval = 0.5
+    manifest.write(run_dir)
+    with pytest.raises(ExportRefusedError) as refused:
+        export_run(run_dir, MockBackend(), config(), GOOD)
+    (reason,) = refused.value.reasons
+    assert "heldout_loss" in reason and "best Checkpoint" in reason
+    assert not (run_dir / "exports").exists()
+
+
 @pytest.mark.parametrize(
     ("kind", "files"),
     [

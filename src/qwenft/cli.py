@@ -236,7 +236,9 @@ def evaluate(
             result = run_evaluation(loaded, run.cfg, data.heldout, data.tasks)
         finally:
             shutdown()
-        gate = EvaluationGate(run.trained.gate).check(result)
+        gate = EvaluationGate(run.trained.gate, run.trained.degradation).check(
+            result, best_eval=run.manifest.best_eval
+        )
     report = {
         "metrics": result.metrics(),
         "gate": {"passed": gate.passed, "reasons": gate.reasons},

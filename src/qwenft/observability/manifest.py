@@ -131,6 +131,8 @@ class RunManifest(BaseModel):
     resumed_from_step: int | None = None
     eval_tasks: list[EvalTaskSet] = []
     final_eval: dict[str, float] | None = None
+    # The best Checkpoint's degradation.primary_metric, which the final gate compares against.
+    best_eval: float | None = None
     gate: GateDecision | None = None
     export: dict[str, JsonValue] | None = None
 

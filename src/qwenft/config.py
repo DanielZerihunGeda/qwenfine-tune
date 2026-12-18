@@ -126,6 +126,14 @@ class DegradationConfig(_Config):
 
 
 class GateConfig(_Config):
+    """The final Evaluation Gate.
+
+    By default it fails when the final eval's degradation.primary_metric is worse than the
+    best Checkpoint's by more than degradation.eval_drop_rel. The absolute limits are
+    optional.
+    """
+
+    fail_on_regression: bool = True
     max_heldout_loss: PositiveFloat | None = None
     max_perplexity: PositiveFloat | None = None
     min_exact_match: Probability | None = None

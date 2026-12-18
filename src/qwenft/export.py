@@ -96,7 +96,8 @@ def export_run(
     export_cfg = cfg.export
     kind = export_cfg.kind
     run = RunManifest.read(run_dir)
-    decision = EvaluationGate(cfg.gate).check(eval_result)
+    gate = EvaluationGate(cfg.gate, cfg.degradation)
+    decision = gate.check(eval_result, best_eval=run.best_eval)
     if not decision.passed:
         refused: list[JsonValue] = list(decision.reasons)
         _record(run_dir, {"status": ExportStatus.REFUSED, "kind": kind, "reasons": refused})

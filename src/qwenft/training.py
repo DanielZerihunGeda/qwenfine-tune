@@ -227,8 +227,10 @@ class Trainer:
                 )
         if result is None:  # Resumed from the final Checkpoint.
             result = self._evaluate()
-        gate = EvaluationGate(self.cfg.gate).check(result)
+        best = self.monitor.best_eval
+        gate = EvaluationGate(self.cfg.gate, self.cfg.degradation).check(result, best_eval=best)
         self.manifest.final_eval = result.metrics()
+        self.manifest.best_eval = best
         self.manifest.gate = GateDecision(passed=gate.passed, reasons=gate.reasons)
         if gate.passed:
             return self._finish(RunStatus.SUCCEEDED)

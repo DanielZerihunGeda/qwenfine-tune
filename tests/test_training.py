@@ -95,6 +95,7 @@ def test_clean_run_succeeds(run, tmp_path):
     assert data["rollbacks"] == 0
     assert data["gate"] == {"passed": True, "reasons": []}
     assert set(data["final_eval"]) >= {"heldout_loss", "perplexity", "exact_match"}
+    assert data["best_eval"] == data["final_eval"]["heldout_loss"]
     assert trained_steps() == list(range(1, 21))
     assert incidents(result.run_dir) == []
     assert data["eval_tasks"] == [
