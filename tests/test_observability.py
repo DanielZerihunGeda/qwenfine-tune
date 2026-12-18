@@ -46,7 +46,7 @@ def test_exported_span_redacts_attributes_events_and_automatic_exception(config,
     monkeypatch.setenv("HF_TOKEN", "raw-secret")
     obs.setup_telemetry(config, "raw-secret")
     with pytest.raises(ValueError), obs.traced("train.raw-secret") as span:
-        span.set_attribute("hf_fake", ("raw-secret", "public"))
+        span.set_attribute("hf_fake0123456789abcdefghij", ("raw-secret", "public"))
         span.add_event("raw-secret", {"HF_TOKEN": "another-value"})
         raise ValueError("raw-secret")
     (exported,) = obs.memory_exporter().spans.get_finished_spans()
@@ -55,7 +55,7 @@ def test_exported_span_redacts_attributes_events_and_automatic_exception(config,
     assert "public" in output and "[REDACTED]" in output
     assert "raw-secret" not in output
     assert "another-value" not in output
-    assert "hf_fake" not in output
+    assert "hf_fake0123456789abcdefghij" not in output
 
 
 def test_run_metrics_track_latest_values_and_count_occurrences(config):
@@ -91,15 +91,17 @@ def test_run_logs_include_trace_and_redact_exception_before_propagating(config, 
         with obs.traced("eval"):
             expected_id = obs.current_trace_id()
             try:
-                raise ValueError("hf_sensitive")
+                raise ValueError("hf_sensitive0123456789abcdefghij")
             except ValueError:
-                logging.getLogger("qwenft.training").exception("failed %s", "ghp_unsafe")
+                logging.getLogger("qwenft.training").exception(
+                    "failed %s", "ghp_unsafe0123456789abcdefghij"
+                )
         obs.shutdown()
         (record,) = obs.memory_exporter().logs.get_finished_logs()
         assert f"{record.log_record.trace_id:032x}" == expected_id
         assert "failed [REDACTED]" in record.log_record.body
         assert "ValueError" in record.log_record.body
-        for secret in ("hf_sensitive", "ghp_unsafe"):
+        for secret in ("hf_sensitive0123456789abcdefghij", "ghp_unsafe0123456789abcdefghij"):
             assert secret not in record.to_json() + caplog.text
 
 
@@ -118,7 +120,7 @@ def test_default_has_no_export_and_keeps_ordinary_logs_safe(caplog, capsys):
     obs.setup_telemetry(load_config("qwen3-14b"))
     with obs.traced("off") as span:
         assert not span.is_recording()
-        logging.getLogger("qwenft.training").warning("token %s", "ghp_private")
+        logging.getLogger("qwenft.training").warning("token %s", "ghp_private0123456789abcdefghij")
         obs.record_metrics({"train.loss": 1})
     obs.shutdown()
     assert "token [REDACTED]" in caplog.text
@@ -147,7 +149,7 @@ def test_otlp_endpoint_overrides_config_and_flushes_on_shutdown(config, monkeypa
             )
             obs.setup_telemetry(config)
             with obs.traced("otlp.trace"):
-                logging.getLogger("qwenft").info("otlp.log ghp_secret")
+                logging.getLogger("qwenft").info("otlp.log ghp_secret0123456789abcdefghij")
                 obs.record_metrics({"train.loss": 1})
             obs.shutdown()
         finally:
@@ -161,6 +163,6 @@ def test_otlp_endpoint_overrides_config_and_flushes_on_shutdown(config, monkeypa
 def test_binary_span_attributes_cannot_bypass_redaction(config):
     obs.setup_telemetry(config)
     with obs.traced("binary") as span:
-        span.set_attribute("payload", b"\xfe hf_bytes")
+        span.set_attribute("payload", b"\xfe hf_bytes0123456789abcdefghij")
     (exported,) = obs.memory_exporter().spans.get_finished_spans()
     assert exported.attributes["payload"] == b"\xfe [REDACTED]"

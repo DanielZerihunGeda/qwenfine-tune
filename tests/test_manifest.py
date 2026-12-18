@@ -45,7 +45,9 @@ def test_redacts_manifest_without_git_or_optional_dependencies(tmp_path, monkeyp
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("GH_TOKEN", 'plain"token')
     cfg = load_config("qwen3-14b")
-    manifest = obs.RunManifest.create(cfg, 'plain"token', {"train": "hf_secret"})
+    manifest = obs.RunManifest.create(
+        cfg, 'plain"token', {"train": "hf_secret0123456789abcdefghij"}
+    )
     manifest.details = {"GH_TOKEN": "private"}
     manifest.write(tmp_path)
     result = obs.RunManifest.read(tmp_path)

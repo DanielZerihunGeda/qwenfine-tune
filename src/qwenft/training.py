@@ -175,10 +175,9 @@ class Trainer:
             raise
 
     def _write_config(self) -> None:
-        """Record the Run config so that later commands can rebuild the Run.
+        """Record the Run config beside run.json so that later commands can rebuild the Run.
 
-        Kept apart from run.json, whose token redaction would rewrite field names such as
-        hf_id. Secrets never live in the config, and run.json's config_hash verifies it.
+        Secrets never live in the config, and run.json's config_hash verifies it.
         """
         self.run_dir.mkdir(parents=True, exist_ok=True)
         pending = self.run_dir / "config.json.tmp"

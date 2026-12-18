@@ -148,12 +148,18 @@ Checkpoint used — step-10
 def test_redacts_both_reports_before_serialization(tmp_path, incident, monkeypatch):
     monkeypatch.setenv("HF_TOKEN", 'plain"secret')
     incident.action_taken = 'failed with plain"secret'
-    incident.triggers.append(Trigger("Probe", 12, "ghp_example", "finite", {"GH_TOKEN": "private"}))
+    incident.triggers.append(
+        Trigger("Probe", 12, "ghp_example0123456789abcdefghij", "finite", {"GH_TOKEN": "private"})
+    )
     IncidentReporter(tmp_path).report(incident)
     for ext in ["json", "md"]:
         report = (tmp_path / "run-1" / "incidents" / f"inc-1.{ext}").read_text()
         assert "failed with [REDACTED]" in report
-        assert "secret" not in report and "ghp_example" not in report and "private" not in report
+        assert (
+            "secret" not in report
+            and "ghp_example0123456789abcdefghij" not in report
+            and "private" not in report
+        )
 
 
 @pytest.mark.parametrize("field", ["id", "run_id"])
@@ -174,7 +180,7 @@ def test_github_files_saved_report_and_creates_missing_label(
         output = "needs-triage\n" if args[1:3] == ["label", "list"] and label_exists else ""
         return subprocess.CompletedProcess(args, 0, stdout=output, stderr="")
 
-    incident.action_taken = "failed with hf_secret"
+    incident.action_taken = "failed with hf_secret0123456789abcdefghij"
     monkeypatch.setattr(subprocess, "run", run)
     IncidentReporter.from_config(load_config("qwen3-14b"), tmp_path).report(incident)
     labels = [args[3] for args in calls if args[:3] == ["gh", "label", "create"]]
@@ -183,10 +189,10 @@ def test_github_files_saved_report_and_creates_missing_label(
     assert create[create.index("--label") + 1] == "needs-triage"
     title = create[create.index("--title") + 1]
     assert "run-1" in title and "warn" in title and "12" in title
-    assert "hf_secret" not in title
+    assert "hf_secret0123456789abcdefghij" not in title
     body = Path(create[create.index("--body-file") + 1])
     assert body == folder / "inc-1.md"
-    assert "hf_secret" not in body.read_text()
+    assert "hf_secret0123456789abcdefghij" not in body.read_text()
     assert json.loads((folder / "inc-1.json").read_text())["sink_failures"] == {}
 
 
@@ -200,7 +206,9 @@ def test_unavailable_github_warns_and_disables_delivery_for_run(
         calls.append(args)
         if reason == "gh missing":
             raise FileNotFoundError("gh")
-        raise subprocess.CalledProcessError(1, args, stderr="invalid token ghp_secret")
+        raise subprocess.CalledProcessError(
+            1, args, stderr="invalid token ghp_secret0123456789abcdefghij"
+        )
 
     monkeypatch.setattr(subprocess, "run", run)
     reporter = IncidentReporter.from_config(load_config("qwen3-14b"), tmp_path)
@@ -214,7 +222,7 @@ def test_unavailable_github_warns_and_disables_delivery_for_run(
         ]
         assert failures == {"github": reason}
     assert reason in caplog.text
-    assert "ghp_secret" not in caplog.text
+    assert "ghp_secret0123456789abcdefghij" not in caplog.text
 
 
 def test_github_delivery_failure_is_recorded_and_never_raised(
@@ -223,7 +231,9 @@ def test_github_delivery_failure_is_recorded_and_never_raised(
     def run(args, **kwargs):
         if args[1:3] == ["issue", "create"]:
             raise subprocess.CalledProcessError(
-                1, args, stderr="could not create issue: token ghp_leaked lacks scope"
+                1,
+                args,
+                stderr="could not create issue: token ghp_leaked0123456789abcdefghij lacks scope",
             )
         return subprocess.CompletedProcess(args, 0, stdout="needs-triage\n", stderr="")
 
@@ -232,8 +242,8 @@ def test_github_delivery_failure_is_recorded_and_never_raised(
     report = (tmp_path / "run-1" / "incidents" / "inc-1.json").read_text()
     failure = json.loads(report)["sink_failures"]["github"]
     assert "lacks scope" in failure
-    assert "ghp_leaked" not in report
-    assert "lacks scope" in caplog.text and "ghp_leaked" not in caplog.text
+    assert "ghp_leaked0123456789abcdefghij" not in report
+    assert "lacks scope" in caplog.text and "ghp_leaked0123456789abcdefghij" not in caplog.text
 
 
 @pytest.mark.parametrize(
@@ -291,7 +301,7 @@ def test_webhook_is_off_by_default(tmp_path, incident, webhook, monkeypatch):
 
 def test_webhook_posts_the_redacted_report(tmp_path, incident, webhook, monkeypatch):
     monkeypatch.setenv("INCIDENT_WEBHOOK_URL", webhook.url)
-    incident.action_taken = "failed with hf_secret"
+    incident.action_taken = "failed with hf_secret0123456789abcdefghij"
     cfg = _no_github(**{"observability.webhook_env": "INCIDENT_WEBHOOK_URL"})
     IncidentReporter.from_config(cfg, tmp_path).report(incident)
     [post] = webhook.received
