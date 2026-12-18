@@ -1,14 +1,16 @@
 """Held-out evaluation, reasoning tasks and the Evaluation Gate."""
 
+import json
 import math
 import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from pathlib import Path
 from random import Random
 from typing import Protocol
 
 from qwenft.backends import Backend, Batch
-from qwenft.config import GateConfig, RunConfig
+from qwenft.config import DataConfig, GateConfig, RunConfig
 from qwenft.observability import record_metrics, traced
 from qwenft.resilience import with_backoff
 
@@ -123,15 +125,24 @@ def _test_rows(name: str, revision: str, *config: str) -> _Rows:
     return rows
 
 
-def load_task_set(
-    *, synthetic: bool = False, rows: tuple[_Rows, _Rows] | None = None
-) -> list[Task]:
-    """Sample the two pinned test splits. Local copies must preserve row order."""
+def _local_rows(path: Path) -> _Rows:
+    with path.open(encoding="utf-8") as lines:
+        return [json.loads(line) for line in lines if line.strip()]
+
+
+def load_task_set(config: DataConfig, *, synthetic: bool = False) -> list[Task]:
+    """Sample the two pinned test splits, from the Hub or from config.eval_tasks_dir.
+
+    Local copies must hold the pinned revisions' test rows in their original order.
+    """
     if synthetic:
         return [Task("mock/1", "Repeat 125.", "125"), Task("mock/2", "What is 3 + 4?", "7")]
-    if rows is None:
-        rows = _test_rows(_GSM, _GSM_REVISION, "main"), _test_rows(_MATH, _MATH_REVISION)
-    gsm, maths = rows
+    if config.eval_tasks_dir is not None:
+        local = Path(config.eval_tasks_dir)
+        gsm, maths = _local_rows(local / "gsm8k.jsonl"), _local_rows(local / "math500.jsonl")
+    else:
+        gsm = _test_rows(_GSM, _GSM_REVISION, "main")
+        maths = _test_rows(_MATH, _MATH_REVISION)
     rng = Random(3407)
     tasks = []
     for i in rng.sample(range(len(gsm)), 100):

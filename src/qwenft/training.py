@@ -59,7 +59,7 @@ class RunData:
     def load(cls, cfg: RunConfig, backend: BackendName) -> "RunData":
         synthetic = backend.synthetic_data
         train, heldout = load_data(cfg.data, synthetic=synthetic)
-        return cls(train, heldout, load_task_set(synthetic=synthetic))
+        return cls(train, heldout, load_task_set(cfg.data, synthetic=synthetic))
 
     def fingerprints(self) -> dict[str, str]:
         return {"train": fingerprint(self.train), "heldout": fingerprint(self.heldout)}

@@ -69,6 +69,8 @@ class DataConfig(_Config):
     chat_ratio: float = Field(default=0.25, ge=0, lt=1)
     heldout_fraction: float = Field(default=0.05, gt=0, lt=1)
     jsonl_path: Name | None = None
+    # Offline copies of the pinned evaluation splits (gsm8k.jsonl, math500.jsonl), in row order.
+    eval_tasks_dir: Name | None = None
     sample_seed: NonNegativeInt = 2407
     seed: NonNegativeInt = 3407
 

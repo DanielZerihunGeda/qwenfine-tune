@@ -1,3 +1,5 @@
+import json
+
 import pytest
 
 from qwenft import observability as obs
@@ -113,13 +115,22 @@ def test_eval_emits_span_and_metrics_without_prompts(monkeypatch):
     )
 
 
-def test_pinned_test_subset_has_reproducible_ids_and_intact_math_answers():
+def write_jsonl(path, rows):
+    path.write_text("".join(json.dumps(row) + "\n" for row in rows))
+
+
+def test_pinned_test_subset_has_reproducible_ids_and_intact_math_answers(tmp_path):
     gsm = [{"question": f"Q{i}", "answer": "13 apples #### 1,003"} for i in range(1319)]
     maths = [
         {"unique_id": f"geometry/{i}.json", "problem": f"P{i}", "answer": r"\frac{2}{3}"}
         for i in range(500)
     ]
-    tasks = load_task_set(rows=(gsm, maths))
+    write_jsonl(tmp_path / "gsm8k.jsonl", gsm)
+    write_jsonl(tmp_path / "math500.jsonl", maths)
+    cfg = load_config("qwen3-14b", {"data.eval_tasks_dir": str(tmp_path)})
+
+    tasks = load_task_set(cfg.data)
+
     assert len(tasks) == len({task.id for task in tasks}) == 200
     assert sum(t.id.startswith("openai/gsm8k@") for t in tasks) == 100
     assert tasks[0] == Task(
@@ -130,11 +141,11 @@ def test_pinned_test_subset_has_reproducible_ids_and_intact_math_answers():
         "P202",
         r"\frac{2}{3}",
     )
-    assert load_task_set(rows=(gsm, maths)) == tasks
+    assert load_task_set(cfg.data) == tasks
 
 
 def test_offline_mock_tasks_have_distinct_lineage_and_mixed_results():
-    tasks = load_task_set(synthetic=True)
+    tasks = load_task_set(load_config("qwen3-14b").data, synthetic=True)
     assert all(task.id.startswith("mock/") for task in tasks)
     cfg = load_config("qwen3-14b")
     _, heldout = load_data(cfg.data, synthetic=True)
