@@ -3,12 +3,13 @@
 from qwenft.config import RunConfig
 
 from .base import Backend, Batch, ExportKind, Messages, StepResult
-from .mock import MockBackend
+from .mock import CorruptingCheckpointStore, MockBackend
 from .unsloth import UnslothBackend
 
 __all__ = [
     "Backend",
     "Batch",
+    "CorruptingCheckpointStore",
     "ExportKind",
     "Messages",
     "MockBackend",

@@ -19,7 +19,7 @@ class Trigger:
     step: int
     observed: float | str
     threshold: float | str
-    window_stats: dict[str, float | str] = field(default_factory=dict)
+    window_stats: dict[str, int | float | str] = field(default_factory=dict)
 
 
 class Detector(Protocol):
