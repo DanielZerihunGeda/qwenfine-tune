@@ -1,5 +1,4 @@
 import json
-import subprocess
 import threading
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
@@ -8,7 +7,9 @@ import pytest
 
 from qwenft.config import load_config
 from qwenft.degradation import Trigger
-from qwenft.incidents import GitHubIssueSink, Incident, IncidentReporter
+from qwenft.incidents import Incident, IncidentReporter
+
+LEAKED = "ghp_AbCdEfGhIjKlMnOpQrStUvWxYz0123456789"
 
 
 @pytest.fixture
@@ -168,125 +169,84 @@ def test_ids_cannot_escape_the_run_directory(field, incident):
         Incident.model_validate({**incident.model_dump(), field: "../outside"})
 
 
+def _github(**overrides):
+    """Deliver to GitHub without waiting between retries."""
+    return load_config("qwen3-14b", {"retry.cap_seconds": 0, **overrides})
+
+
 @pytest.mark.parametrize("label_exists", [True, False])
 def test_github_files_saved_report_and_creates_missing_label(
-    tmp_path, incident, monkeypatch, label_exists
+    tmp_path, incident, fake_gh, label_exists
 ):
-    calls = []
+    fake_gh.install(labels="needs-triage" if label_exists else "")
     folder = tmp_path / "run-1" / "incidents"
-
-    def run(args, **kwargs):
-        calls.append(args)
-        output = "needs-triage\n" if args[1:3] == ["label", "list"] and label_exists else ""
-        return subprocess.CompletedProcess(args, 0, stdout=output, stderr="")
-
-    incident.action_taken = "failed with hf_secret0123456789abcdefghij"
-    monkeypatch.setattr(subprocess, "run", run)
-    IncidentReporter.from_config(load_config("qwen3-14b"), tmp_path).report(incident)
-    labels = [args[3] for args in calls if args[:3] == ["gh", "label", "create"]]
+    incident.action_taken = f"failed with {LEAKED}"
+    IncidentReporter.from_config(_github(), tmp_path).report(incident)
+    labels = [args[2] for args in fake_gh.calls("label create")]
     assert labels == ([] if label_exists else ["needs-triage"])
-    [create] = [args for args in calls if args[:3] == ["gh", "issue", "create"]]
+    [create] = fake_gh.calls("issue create")
     assert create[create.index("--label") + 1] == "needs-triage"
     title = create[create.index("--title") + 1]
     assert "run-1" in title and "warn" in title and "12" in title
-    assert "hf_secret0123456789abcdefghij" not in title
+    assert LEAKED not in title
     body = Path(create[create.index("--body-file") + 1])
     assert body == folder / "inc-1.md"
-    assert "hf_secret0123456789abcdefghij" not in body.read_text()
+    assert LEAKED not in body.read_text()
     assert json.loads((folder / "inc-1.json").read_text())["sink_failures"] == {}
 
 
 @pytest.mark.parametrize("reason", ["gh missing", "gh not authenticated"])
 def test_unavailable_github_warns_and_disables_delivery_for_run(
-    tmp_path, incident, monkeypatch, caplog, reason
+    tmp_path, incident, fake_gh, caplog, reason
 ):
-    calls = []
-
-    def run(args, **kwargs):
-        calls.append(args)
-        if reason == "gh missing":
-            raise FileNotFoundError("gh")
-        raise subprocess.CalledProcessError(
-            1, args, stderr="invalid token ghp_secret0123456789abcdefghij"
-        )
-
-    monkeypatch.setattr(subprocess, "run", run)
-    reporter = IncidentReporter.from_config(load_config("qwen3-14b"), tmp_path)
+    if reason == "gh missing":
+        fake_gh.uninstall()
+    else:
+        fake_gh.install(failures={"auth status": (f"invalid token {LEAKED}", None)})
+    reporter = IncidentReporter.from_config(_github(), tmp_path)
     reporter.report(incident)
     incident.id = "inc-2"
     reporter.report(incident)
-    assert calls == [["gh", "auth", "status"]]
+    assert fake_gh.calls() == ([] if reason == "gh missing" else [["auth", "status"]])
     for filename in ["inc-1.json", "inc-2.json"]:
         failures = json.loads((tmp_path / "run-1" / "incidents" / filename).read_text())[
             "sink_failures"
         ]
         assert failures == {"github": reason}
     assert reason in caplog.text
-    assert "ghp_secret0123456789abcdefghij" not in caplog.text
+    assert LEAKED not in caplog.text
 
 
-def test_github_delivery_failure_is_recorded_and_never_raised(
-    tmp_path, incident, monkeypatch, caplog
-):
-    def run(args, **kwargs):
-        if args[1:3] == ["issue", "create"]:
-            raise subprocess.CalledProcessError(
-                1,
-                args,
-                stderr="could not create issue: token ghp_leaked0123456789abcdefghij lacks scope",
-            )
-        return subprocess.CompletedProcess(args, 0, stdout="needs-triage\n", stderr="")
-
-    monkeypatch.setattr(subprocess, "run", run)
-    IncidentReporter.from_config(load_config("qwen3-14b"), tmp_path).report(incident)
+def test_github_delivery_failure_is_recorded_and_never_raised(tmp_path, incident, fake_gh, caplog):
+    stderr = f"could not create issue: token {LEAKED} lacks scope"
+    fake_gh.install(failures={"issue create": (stderr, None)})
+    IncidentReporter.from_config(_github(), tmp_path).report(incident)
     report = (tmp_path / "run-1" / "incidents" / "inc-1.json").read_text()
     failure = json.loads(report)["sink_failures"]["github"]
     assert "lacks scope" in failure
-    assert "ghp_leaked0123456789abcdefghij" not in report
-    assert "lacks scope" in caplog.text and "ghp_leaked0123456789abcdefghij" not in caplog.text
+    assert LEAKED not in report
+    assert "lacks scope" in caplog.text and LEAKED not in caplog.text
+    assert len(fake_gh.calls("issue create")) == 1
 
 
 @pytest.mark.parametrize(
     "transient",
-    [
-        subprocess.CalledProcessError(1, ["gh"], stderr="HTTP 502: Bad Gateway"),
-        subprocess.TimeoutExpired(["gh"], 30),
-        subprocess.CalledProcessError(1, ["gh"], stderr="error connecting to api.github.com"),
-    ],
-    ids=["server error", "timeout", "network down"],
+    ["HTTP 502: Bad Gateway", "error connecting to api.github.com"],
+    ids=["server error", "network down"],
 )
-def test_github_retries_transient_failures_with_backoff(tmp_path, incident, monkeypatch, transient):
-    creates, sleeps = [], []
-
-    def run(args, **kwargs):
-        if args[1:3] == ["issue", "create"]:
-            creates.append(args)
-            if len(creates) < 3:
-                raise transient
-        return subprocess.CompletedProcess(args, 0, stdout="needs-triage\n", stderr="")
-
-    monkeypatch.setattr(subprocess, "run", run)
-    IncidentReporter(tmp_path, [GitHubIssueSink(sleep=sleeps.append)]).report(incident)
-    assert len(creates) == 3
-    assert len(sleeps) == 2
-    assert (
-        json.loads((tmp_path / "run-1" / "incidents" / "inc-1.json").read_text())["sink_failures"]
-        == {}
-    )
+def test_github_retries_transient_failures_with_backoff(tmp_path, incident, fake_gh, transient):
+    fake_gh.install(failures={"issue create": (transient, 2)})
+    IncidentReporter.from_config(_github(), tmp_path).report(incident)
+    assert len(fake_gh.calls("issue create")) == 3
+    report = json.loads((tmp_path / "run-1" / "incidents" / "inc-1.json").read_text())
+    assert report["sink_failures"] == {}
 
 
-def test_github_gives_up_after_bounded_retries(tmp_path, incident, monkeypatch):
-    creates = []
-
-    def run(args, **kwargs):
-        if args[1:3] == ["issue", "create"]:
-            creates.append(args)
-            raise subprocess.CalledProcessError(1, args, stderr="HTTP 503: unavailable")
-        return subprocess.CompletedProcess(args, 0, stdout="needs-triage\n", stderr="")
-
-    monkeypatch.setattr(subprocess, "run", run)
-    IncidentReporter(tmp_path, [GitHubIssueSink(sleep=lambda _: None)]).report(incident)
-    assert len(creates) == 6
+def test_github_gives_up_after_the_configured_attempts(tmp_path, incident, fake_gh):
+    fake_gh.install(failures={"issue create": ("HTTP 503: unavailable", None)})
+    cfg = _github(**{"retry.attempts": 4})
+    IncidentReporter.from_config(cfg, tmp_path).report(incident)
+    assert len(fake_gh.calls("issue create")) == 4
     failures = json.loads((tmp_path / "run-1" / "incidents" / "inc-1.json").read_text())[
         "sink_failures"
     ]

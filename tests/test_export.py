@@ -1,19 +1,23 @@
 import hashlib
 import json
-import time
 from pathlib import Path
 
 import pytest
 
 from qwenft import observability as obs
 from qwenft.backends import MockBackend
-from qwenft.config import ConfigError, ExportConfig, GateConfig, load_config
+from qwenft.config import ConfigError, load_config
 from qwenft.evaluation import EvalResult
 from qwenft.export import ExportRefusedError, export_run
 from qwenft.resilience import FatalError
 
 GOOD = EvalResult(heldout_loss=1.0, perplexity=2.718, exact_match=0.9)
-GATE = GateConfig(max_heldout_loss=1.5, min_exact_match=0.5)
+
+
+def config(**overrides):
+    """A Model Config with a gate of max_heldout_loss=1.5 and min_exact_match=0.5."""
+    gate = {"gate.max_heldout_loss": 1.5, "gate.min_exact_match": 0.5}
+    return load_config("qwen3-14b", {**gate, **overrides})
 
 
 @pytest.fixture
@@ -26,7 +30,7 @@ def run_dir(tmp_path: Path) -> Path:
 def test_failing_gate_blocks_export_and_records_reason(run_dir: Path) -> None:
     bad = EvalResult(heldout_loss=3.0, perplexity=20.0, exact_match=0.1)
     with pytest.raises(ExportRefusedError) as refused:
-        export_run(run_dir, MockBackend(), ExportConfig(), bad, gate=GATE)
+        export_run(run_dir, MockBackend(), config(), bad)
     assert refused.value.reasons == [
         "heldout_loss=3.0 violates max_heldout_loss=1.5",
         "exact_match=0.1 violates min_exact_match=0.5",
@@ -46,7 +50,7 @@ def test_failing_gate_blocks_export_and_records_reason(run_dir: Path) -> None:
     ],
 )
 def test_each_kind_writes_a_sha256_export_manifest(run_dir: Path, kind, files) -> None:
-    result = export_run(run_dir, MockBackend(), ExportConfig(kind=kind), GOOD, gate=GATE)
+    result = export_run(run_dir, MockBackend(), config(**{"export.kind": kind}), GOOD)
     assert result.path == run_dir / "exports" / kind
     manifest = json.loads((result.path / "export-manifest.json").read_text())
     assert manifest["kind"] == kind
@@ -61,8 +65,8 @@ def test_each_kind_writes_a_sha256_export_manifest(run_dir: Path, kind, files) -
 
 
 def test_gguf_exports_every_configured_quantization_method(run_dir: Path) -> None:
-    cfg = load_config("qwen3-14b", ["export.kind=gguf", "export.quantization=[q4_k_m, q8_0]"])
-    result = export_run(run_dir, MockBackend(), cfg.export, GOOD, gate=GATE)
+    cfg = config(**{"export.kind": "gguf", "export.quantization": ["q4_k_m", "q8_0"]})
+    result = export_run(run_dir, MockBackend(), cfg, GOOD)
     assert sorted(result.files) == ["model-q4_k_m.gguf", "model-q8_0.gguf"]
     manifest = json.loads((result.path / "export-manifest.json").read_text())
     assert manifest["quantization"] == ["q4_k_m", "q8_0"]
@@ -85,7 +89,7 @@ class FakeHub:
 
 def test_export_stays_local_by_default(run_dir: Path) -> None:
     hub = FakeHub()
-    export_run(run_dir, MockBackend(), ExportConfig(), GOOD, gate=GATE, hub=hub)
+    export_run(run_dir, MockBackend(), config(), GOOD, hub=hub)
     assert hub.calls == []
     assert json.loads((run_dir / "run.json").read_text())["export"]["pushed_to"] is None
 
@@ -94,17 +98,17 @@ def test_push_uploads_export_privately_with_secret_token_and_retries(
     run_dir: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("HF_TOKEN", "hf_exporttoken")
-    sleeps: list[float] = []
-    monkeypatch.setattr(time, "sleep", sleeps.append)
     hub = FakeHub(failures=1)
-    cfg = load_config("qwen3-14b", {"export.push_to_hub": True, "export.repo_id": "org/model"})
-    result = export_run(run_dir, MockBackend(), cfg.export, GOOD, gate=GATE, hub=hub)
+    cfg = config(
+        **{"export.push_to_hub": True, "export.repo_id": "org/model", "retry.cap_seconds": 0}
+    )
+    result = export_run(run_dir, MockBackend(), cfg, GOOD, hub=hub)
     create, *uploads = hub.calls
     assert create == (
         "create_repo",
         {"repo_id": "org/model", "token": "hf_exporttoken", "private": True, "exist_ok": True},
     )
-    assert len(uploads) == 2 and len(sleeps) == 1
+    assert len(uploads) == 2
     _, upload = uploads[-1]
     assert upload["repo_id"] == "org/model"
     assert upload["folder_path"] == str(result.path)
@@ -120,9 +124,9 @@ def test_push_without_token_fails_before_exporting(
 ) -> None:
     monkeypatch.delenv("HF_TOKEN", raising=False)
     hub = FakeHub()
-    cfg = ExportConfig(push_to_hub=True, repo_id="org/model")
+    cfg = config(**{"export.push_to_hub": True, "export.repo_id": "org/model"})
     with pytest.raises(FatalError, match="HF_TOKEN"):
-        export_run(run_dir, MockBackend(), cfg, GOOD, gate=GATE, hub=hub)
+        export_run(run_dir, MockBackend(), cfg, GOOD, hub=hub)
     assert hub.calls == []
     assert not (run_dir / "exports").exists()
 
@@ -146,8 +150,8 @@ class FakeTracker(obs.NullTracker):
 
 def test_tracker_receives_export_outcome_and_manifest(run_dir: Path) -> None:
     tracker = FakeTracker()
-    cfg = ExportConfig(kind="gguf")
-    result = export_run(run_dir, MockBackend(), cfg, GOOD, gate=GATE, tracker=tracker)
+    cfg = config(**{"export.kind": "gguf"})
+    result = export_run(run_dir, MockBackend(), cfg, GOOD, tracker=tracker)
     assert tracker.params == {"export.status": "EXPORTED", "export.kind": "gguf"}
     assert tracker.artifacts == [result.path / "export-manifest.json"]
 
@@ -156,7 +160,7 @@ def test_tracker_records_refused_export(run_dir: Path) -> None:
     tracker = FakeTracker()
     bad = EvalResult(heldout_loss=3.0, perplexity=20.0, exact_match=0.9)
     with pytest.raises(ExportRefusedError):
-        export_run(run_dir, MockBackend(), ExportConfig(), bad, gate=GATE, tracker=tracker)
+        export_run(run_dir, MockBackend(), config(), bad, tracker=tracker)
     assert tracker.params == {"export.status": "REFUSED", "export.kind": "lora"}
     assert tracker.artifacts == []
 

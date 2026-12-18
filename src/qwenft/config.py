@@ -12,6 +12,7 @@ from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
+    NonNegativeFloat,
     NonNegativeInt,
     PositiveFloat,
     PositiveInt,
@@ -172,6 +173,18 @@ class ObservabilityConfig(_Config):
     webhook_env: str | None = Field(default=None, pattern=r"^[A-Za-z_][A-Za-z0-9_]*$")
 
 
+class RetryConfig(_Config):
+    """Backoff for network and IO calls such as Hub pushes and GitHub Incident issues.
+
+    Delays grow exponentially from base_seconds, with up to a second of jitter, and never
+    exceed cap_seconds. Only errors classified as retryable are retried.
+    """
+
+    attempts: PositiveInt = 6
+    base_seconds: NonNegativeFloat = 2.0
+    cap_seconds: NonNegativeFloat = 300.0
+
+
 class RunConfig(_Config):
     model: ModelConfig
     data: DataConfig = DataConfig()
@@ -183,6 +196,7 @@ class RunConfig(_Config):
     inference: InferenceConfig = InferenceConfig()
     export: ExportConfig = ExportConfig()
     observability: ObservabilityConfig = ObservabilityConfig()
+    retry: RetryConfig = RetryConfig()
 
     def config_hash(self) -> str:
         canonical = json.dumps(self.model_dump(mode="json"), sort_keys=True, separators=(",", ":"))

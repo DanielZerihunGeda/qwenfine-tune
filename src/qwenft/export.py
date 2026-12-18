@@ -1,7 +1,6 @@
 """Export a Run's model once its final Evaluation Gate passes."""
 
 import json
-import time
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from enum import StrEnum
@@ -12,11 +11,11 @@ from typing import Protocol
 from pydantic import JsonValue
 
 from qwenft.backends import Backend
-from qwenft.config import ExportConfig, GateConfig
+from qwenft.config import RunConfig
 from qwenft.evaluation import EvalResult, EvaluationGate
 from qwenft.files import atomic_dir
 from qwenft.observability import NullTracker, RunManifest, Tracker, traced
-from qwenft.resilience import FatalError, with_backoff
+from qwenft.resilience import FatalError, with_retry_policy
 from qwenft.security import get_secret
 
 MANIFEST = "export-manifest.json"
@@ -62,21 +61,6 @@ def _hf_api() -> HubClient:
     return api
 
 
-# Resolve time.sleep on each retry so tests can skip the delays.
-_retry = with_backoff(sleep=lambda delay: time.sleep(delay))
-
-
-@_retry
-def _create_repo(hub: HubClient, repo_id: str, token: str) -> None:
-    # Repositories start private, so nothing is published by accident.
-    hub.create_repo(repo_id, token=token, private=True, exist_ok=True)
-
-
-@_retry
-def _upload(hub: HubClient, repo_id: str, folder: Path, token: str, message: str) -> None:
-    hub.upload_folder(repo_id=repo_id, folder_path=str(folder), token=token, commit_message=message)
-
-
 def _record(run_dir: Path, outcome: dict[str, JsonValue]) -> None:
     manifest = RunManifest.read(run_dir)
     manifest.export = outcome
@@ -95,23 +79,24 @@ def _digest(path: Path) -> str:
 def export_run(
     run_dir: Path,
     backend: Backend,
-    export_cfg: ExportConfig,
+    cfg: RunConfig,
     eval_result: EvalResult,
     *,
-    gate: GateConfig,
     tracker: Tracker | None = None,
     hub: HubClient | None = None,
 ) -> ExportResult:
     """Export with the Backend into run_dir/exports/<kind>, or raise ExportRefusedError.
 
-    The outcome is recorded under "export" in run.json and sent to the tracker. When
-    export_cfg.push_to_hub is set, the export, manifest included, is then uploaded to a
-    private HF Hub repository with the HF_TOKEN secret.
+    The gate is cfg.gate, so pass the config the Run was trained with. The outcome is
+    recorded under "export" in run.json and sent to the tracker. When export.push_to_hub
+    is set, the export, manifest included, is then uploaded to a private HF Hub repository
+    with the HF_TOKEN secret, retried as cfg.retry says.
     """
     tracker = tracker or NullTracker()
+    export_cfg = cfg.export
     kind = export_cfg.kind
     run = RunManifest.read(run_dir)
-    decision = EvaluationGate(gate).check(eval_result)
+    decision = EvaluationGate(cfg.gate).check(eval_result)
     if not decision.passed:
         refused: list[JsonValue] = list(decision.reasons)
         _record(run_dir, {"status": ExportStatus.REFUSED, "kind": kind, "reasons": refused})
@@ -159,7 +144,14 @@ def export_run(
     tracker.log_params({"export.status": ExportStatus.EXPORTED, "export.kind": kind})
     tracker.log_artifact(dest / MANIFEST)
     if client and repo_id and token:
-        _create_repo(client, repo_id, token)
-        _upload(client, repo_id, dest, token, f"Export {kind} from Run {run.run_id}")
+        retry = with_retry_policy(cfg.retry)
+        # Repositories start private, so nothing is published by accident.
+        retry(client.create_repo)(repo_id, token=token, private=True, exist_ok=True)
+        retry(client.upload_folder)(
+            repo_id=repo_id,
+            folder_path=str(dest),
+            token=token,
+            commit_message=f"Export {kind} from Run {run.run_id}",
+        )
         _record(run_dir, {**outcome, "pushed_to": repo_id})
     return ExportResult(kind, dest, files, repo_id)

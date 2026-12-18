@@ -120,7 +120,7 @@ def train(
 
 
 # Commands on a finished Run may change only how it is used, never how it was trained or gated.
-_RUN_OVERRIDE_SECTIONS = ("inference", "export", "observability")
+_RUN_OVERRIDE_SECTIONS = ("inference", "export", "observability", "retry")
 
 
 @dataclass(frozen=True)
@@ -200,14 +200,8 @@ def export(
         tracker = make_tracker(run.cfg, run_id)
         status = ExportStatus.FAILED
         try:
-            result = export_run(
-                run.run_dir,
-                loaded,
-                run.cfg.export,
-                EvalResult(**final),
-                gate=run.trained.gate,
-                tracker=tracker,
-            )
+            # Overrides cannot reach the gate, so run.cfg gates as the Run was trained.
+            result = export_run(run.run_dir, loaded, run.cfg, EvalResult(**final), tracker=tracker)
             status = ExportStatus.EXPORTED
         finally:
             try:

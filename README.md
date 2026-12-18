@@ -69,8 +69,12 @@ uv run qwenft serve --run demo --host 0.0.0.0 --port 8000
 `--set` overrides any Model Config field by its dotted path, for example
 `--set train.max_steps=60 --set train.lr=1e-4 --set data.chat_ratio=0.5`. Values are YAML,
 and unknown or invalid fields are rejected before any work starts. On an existing Run
-(`eval`, `generate`, `serve`, `export`), only the `inference`, `export` and `observability`
-sections can be overridden: the training config and the Evaluation Gate stay as trained.
+(`eval`, `generate`, `serve`, `export`), only the `inference`, `export`, `observability` and
+`retry` sections can be overridden: the training config and the Evaluation Gate stay as trained.
+
+Hub pushes and GitHub Incident issues are retried with exponential backoff and jitter when
+they fail transiently: `retry.attempts` (6), `retry.base_seconds` (2) and `retry.cap_seconds`
+(300).
 
 Exit codes:
 

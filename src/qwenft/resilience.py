@@ -16,6 +16,8 @@ from tenacity import (
     wait_exponential_jitter,
 )
 
+from qwenft.config import RetryConfig
+
 
 class RetryableError(Exception):
     """A transient failure that may succeed after waiting."""
@@ -95,6 +97,11 @@ def with_backoff(
         wait=wait_exponential_jitter(multiplier=base, max=cap),
         reraise=True,
     )
+
+
+def with_retry_policy(policy: RetryConfig) -> Callable[[Callable[P, T]], Callable[P, T]]:
+    """with_backoff with the attempts and delays of a Run's retry config."""
+    return with_backoff(attempts=policy.attempts, base=policy.base_seconds, cap=policy.cap_seconds)
 
 
 def oom_fallback(fn: Callable[[int, int], T], batch: int, grad_accum: int) -> T:

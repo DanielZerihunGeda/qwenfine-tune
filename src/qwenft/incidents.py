@@ -4,9 +4,8 @@ import json
 import logging
 import re
 import subprocess
-import time
 import urllib.request
-from collections.abc import Callable, Sequence
+from collections.abc import Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Annotated, Literal, Protocol, Self
@@ -14,9 +13,9 @@ from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from qwenft.config import RunConfig
+from qwenft.config import RetryConfig, RunConfig
 from qwenft.degradation import Trigger
-from qwenft.resilience import RetryableError, with_backoff
+from qwenft.resilience import RetryableError, with_retry_policy
 from qwenft.security import get_secret, redact, redact_mapping
 
 _log = logging.getLogger(__name__)
@@ -116,9 +115,9 @@ class GitHubIssueSink:
 
     name = "github"
 
-    def __init__(self, *, sleep: Callable[[float], None] = time.sleep) -> None:
+    def __init__(self, retry: RetryConfig | None = None) -> None:
         self._unavailable: str | None = None
-        self._run = with_backoff(sleep=sleep)(self._gh)
+        self._run = with_retry_policy(retry or RetryConfig())(self._gh)
 
     def _gh(self, *args: str) -> str:
         try:
@@ -203,7 +202,7 @@ class IncidentReporter:
     def from_config(cls, cfg: RunConfig, runs_dir: Path = Path("runs")) -> Self:
         sinks: list[IncidentSink] = []
         if cfg.observability.github_issues:
-            sinks.append(GitHubIssueSink())
+            sinks.append(GitHubIssueSink(cfg.retry))
         if cfg.observability.webhook_env:
             sinks.append(WebhookSink(cfg.observability.webhook_env))
         return cls(runs_dir, sinks)
