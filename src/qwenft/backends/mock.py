@@ -4,6 +4,10 @@ import json
 import random
 from pathlib import Path
 
+import fsspec  # type: ignore[import-untyped]
+from pydantic import JsonValue
+
+from qwenft.checkpoints import Checkpoint, CheckpointStore
 from qwenft.config import FaultPlan, LoraConfig, ModelConfig, SamplingConfig, TrainConfig
 from qwenft.resilience import OOMError
 
@@ -86,3 +90,38 @@ class MockBackend:
         path.mkdir(parents=True, exist_ok=True)
         filename = f"model-{quantization}.gguf" if kind == "gguf" else "model.safetensors"
         (path / filename).write_text(f"Mock {kind}, step {self._step}", encoding="utf-8")
+
+
+class CorruptingCheckpointStore(CheckpointStore):
+    """Corrupt the first Checkpoint saved at the fault plan's corrupt_step once it is published."""
+
+    def __init__(
+        self,
+        uri: str,
+        *,
+        faults: FaultPlan,
+        run_id: str = "",
+        config_hash: str = "",
+        keep_last: int = 3,
+        keep_best: bool = True,
+    ) -> None:
+        super().__init__(
+            uri, run_id=run_id, config_hash=config_hash, keep_last=keep_last, keep_best=keep_best
+        )
+        self._corrupt_step = faults.corrupt_step
+
+    def save(
+        self,
+        step: int,
+        src_dir: Path,
+        metrics: dict[str, float],
+        is_best_candidate: bool = False,
+        *,
+        state: dict[str, JsonValue] | None = None,
+    ) -> Checkpoint:
+        ckpt = super().save(step, src_dir, metrics, is_best_candidate, state=state)
+        if step == self._corrupt_step:
+            self._corrupt_step = None
+            with fsspec.open(f"{ckpt.uri}/{min(ckpt.files)}", "wb") as stream:
+                stream.write(b"corrupt")
+        return ckpt
