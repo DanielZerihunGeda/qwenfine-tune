@@ -19,6 +19,7 @@ dependencies = [
 gpu = [
     "unsloth==2026.2.1",
     "torch==2.9.1",
+    "peft==0.22.0",
     "transformers==4.57.6",
     "trl==0.22.2",
     "datasets==4.3.0",
@@ -71,7 +72,7 @@ mypy_path = "src"
 exclude = ["^\\.claude/"]
 
 [[tool.mypy.overrides]]
-module = ["unsloth.*", "trl.*", "datasets.*", "mlflow.*", "vllm.*", "torch.*"]
+module = ["unsloth.*", "peft.*", "trl.*", "datasets.*", "mlflow.*", "vllm.*", "torch.*"]
 ignore_missing_imports = true
 
 [tool.pytest.ini_options]
