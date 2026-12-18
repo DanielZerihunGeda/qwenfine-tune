@@ -1,0 +1,185 @@
+"""Held-out evaluation, reasoning tasks and the Evaluation Gate."""
+
+import math
+import re
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from random import Random
+from typing import Protocol
+
+from qwenft.backends import Backend, Batch
+from qwenft.config import GateConfig, RunConfig
+from qwenft.observability import record_metrics, traced
+from qwenft.resilience import with_backoff
+
+
+def normalize_answer(answer: str) -> str:
+    answer = "".join(answer.split())
+    if re.fullmatch(r"[+-]?\d+(?:,\d{3})*(?:\.\d+)?", answer):
+        return re.sub(r"\.0+$", "", answer.replace(",", ""))
+    return answer
+
+
+def extract_answer(response: str) -> str:
+    """Extract a normalized final answer, ignoring thinking tokens."""
+    final = response.rsplit("</think>", 1)[-1]
+    if "<think>" in final:
+        return ""
+    _, marker, final = final.rpartition("####")
+    _, box, contents = final.rpartition(r"\boxed{")
+    if box:
+        depth = 1
+        for i, char in enumerate(contents):
+            if char == "{":
+                depth += 1
+            elif char == "}":
+                depth -= 1
+                if depth == 0:
+                    return normalize_answer(contents[:i])
+        return ""
+    numbers = re.findall(r"[+-]?(?:\d+(?:,\d{3})*(?:\.\d+)?|\.\d+)", final)
+    return normalize_answer(numbers[0 if marker else -1]) if numbers else ""
+
+
+@dataclass(frozen=True)
+class Task:
+    id: str
+    question: str
+    answer: str
+
+
+@dataclass(frozen=True)
+class EvalResult:
+    heldout_loss: float
+    perplexity: float
+    exact_match: float
+    judge_score: float | None = None
+
+    def metrics(self) -> dict[str, float]:
+        values = {
+            "heldout_loss": self.heldout_loss,
+            "perplexity": self.perplexity,
+            "exact_match": self.exact_match,
+        }
+        if self.judge_score is not None:
+            values["judge_score"] = self.judge_score
+        return values
+
+
+class Judge(Protocol):
+    def score(self, backend: Backend, cfg: RunConfig, heldout: Batch) -> float | None: ...
+
+
+class NoJudge:
+    def score(self, backend: Backend, cfg: RunConfig, heldout: Batch) -> None:
+        return None
+
+
+_NO_JUDGE = NoJudge()
+
+
+@traced("eval")
+def evaluate(
+    backend: Backend,
+    cfg: RunConfig,
+    heldout: Batch,
+    task_set: Sequence[Task],
+    *,
+    judge: Judge = _NO_JUDGE,
+) -> EvalResult:
+    if not heldout or not task_set:
+        raise ValueError("Evaluation requires non-empty held-out data and task set")
+    # The Backend streams individual rows and weights the loss by predicted token count.
+    loss = backend.loss_on(heldout)
+    correct = 0
+    for task in task_set:
+        response = backend.generate(
+            [{"role": "user", "content": task.question}],
+            thinking=True,
+            sampling=cfg.inference.thinking,
+        )
+        answer = extract_answer(response)
+        if answer and answer == normalize_answer(task.answer):
+            correct += 1
+    result = EvalResult(
+        loss, math.exp(loss), correct / len(task_set), judge.score(backend, cfg, heldout)
+    )
+    record_metrics({f"eval.{key}": value for key, value in result.metrics().items()})
+    return result
+
+
+_GSM = "openai/gsm8k"
+_GSM_REVISION = "740312add88f781978c0658806c59bc2815b9866"
+_MATH = "HuggingFaceH4/MATH-500"
+_MATH_REVISION = "6e4ed1a2a79af7d8630a6b768ec859cb5af4d3be"
+_Rows = Sequence[Mapping[str, str]]
+
+
+@with_backoff()
+def _test_rows(name: str, revision: str, *config: str) -> _Rows:
+    from datasets import load_dataset
+
+    rows: _Rows = load_dataset(name, *config, split="test", revision=revision)
+    return rows
+
+
+def load_task_set(*, mock: bool = False, rows: tuple[_Rows, _Rows] | None = None) -> list[Task]:
+    """Sample the two pinned test splits. Local copies must preserve row order."""
+    if mock:
+        return [Task("mock/1", "Repeat 125.", "125"), Task("mock/2", "What is 3 + 4?", "7")]
+    if rows is None:
+        rows = _test_rows(_GSM, _GSM_REVISION, "main"), _test_rows(_MATH, _MATH_REVISION)
+    gsm, maths = rows
+    rng = Random(3407)
+    tasks = []
+    for i in rng.sample(range(len(gsm)), 100):
+        row = gsm[i]
+        tasks.append(
+            Task(f"{_GSM}@{_GSM_REVISION}/test/{i}", row["question"], extract_answer(row["answer"]))
+        )
+    for i in rng.sample(range(len(maths)), 100):
+        row = maths[i]
+        task_id = f"{_MATH}@{_MATH_REVISION}/test/{row['unique_id']}"
+        tasks.append(Task(task_id, row["problem"], normalize_answer(row["answer"])))
+    return tasks
+
+
+@dataclass(frozen=True)
+class GateResult:
+    passed: bool
+    reasons: list[str]
+
+
+@dataclass(frozen=True)
+class EvalGate:
+    thresholds: GateConfig
+
+    def check(self, result: EvalResult | Mapping[str, object]) -> GateResult:
+        values = result.metrics() if isinstance(result, EvalResult) else result
+        reasons = []
+        for name, limit, direction in (
+            ("heldout_loss", self.thresholds.max_heldout_loss, "max"),
+            ("perplexity", self.thresholds.max_perplexity, "max"),
+            ("exact_match", self.thresholds.min_exact_match, "min"),
+            ("judge_score", self.thresholds.min_judge_score, "min"),
+        ):
+            value = values.get(name)
+            if value is None:
+                if name != "judge_score" or limit is not None:
+                    reasons.append(f"Missing {name}")
+                continue
+            if (
+                not isinstance(value, int | float)
+                or isinstance(value, bool)
+                or not math.isfinite(value)
+                or (name == "heldout_loss" and value < 0)
+                or (name == "perplexity" and value < 1)
+                or (name == "exact_match" and not 0 <= value <= 1)
+            ):
+                reasons.append(f"Invalid {name}")
+                continue
+            if limit is None:
+                continue
+            if (direction == "max" and value > limit) or (direction == "min" and value < limit):
+                reasons.append(f"{name}={value} violates {direction}_{name}={limit}")
+        return GateResult(not reasons, reasons)
