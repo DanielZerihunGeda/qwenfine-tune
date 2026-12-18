@@ -7,7 +7,7 @@ from pathlib import Path
 import fsspec  # type: ignore[import-untyped]
 from pydantic import JsonValue
 
-from qwenft.checkpoints import Checkpoint, CheckpointStore
+from qwenft.checkpoints import Checkpoint, CheckpointStore, StoreSettings
 from qwenft.config import FaultPlan, LoraConfig, ModelConfig, SamplingConfig, TrainConfig
 from qwenft.resilience import OOMError
 
@@ -93,22 +93,11 @@ class MockBackend:
 
 
 class CorruptingCheckpointStore(CheckpointStore):
-    """Corrupt the first Checkpoint saved at the fault plan's corrupt_step once it is published."""
+    """Corrupt the first Checkpoint saved at corrupt_step once it is published."""
 
-    def __init__(
-        self,
-        uri: str,
-        *,
-        faults: FaultPlan,
-        run_id: str = "",
-        config_hash: str = "",
-        keep_last: int = 3,
-        keep_best: bool = True,
-    ) -> None:
-        super().__init__(
-            uri, run_id=run_id, config_hash=config_hash, keep_last=keep_last, keep_best=keep_best
-        )
-        self._corrupt_step = faults.corrupt_step
+    def __init__(self, settings: StoreSettings, *, corrupt_step: int | None) -> None:
+        super().__init__(settings)
+        self._corrupt_step = corrupt_step
 
     def save(
         self,

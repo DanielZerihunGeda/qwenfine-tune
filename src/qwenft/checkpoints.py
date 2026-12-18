@@ -3,12 +3,12 @@
 import json
 import re
 from contextlib import nullcontext
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from hashlib import sha256
 from pathlib import Path
-from tempfile import TemporaryDirectory
 from time import time_ns
-from typing import BinaryIO
+from typing import BinaryIO, Self
 from uuid import uuid4
 
 import fsspec  # type: ignore[import-untyped]
@@ -22,6 +22,8 @@ from pydantic import (
     field_validator,
 )
 
+from qwenft.config import RunConfig
+from qwenft.files import atomic_dir
 from qwenft.resilience import with_backoff
 
 
@@ -76,6 +78,27 @@ class Checkpoint(_Manifest):
     uri: str = Field(exclude=True)
 
 
+@dataclass(frozen=True)
+class StoreSettings:
+    """Where a store keeps Checkpoints, for which Run and config, and how many it retains."""
+
+    uri: str
+    run_id: str = ""
+    config_hash: str = ""
+    keep_last: int = 3
+    keep_best: bool = True
+
+    @classmethod
+    def for_run(cls, cfg: RunConfig, run_id: str) -> Self:
+        return cls(
+            cfg.checkpoint.uri,
+            run_id=run_id,
+            config_hash=cfg.config_hash(),
+            keep_last=cfg.checkpoint.keep_last,
+            keep_best=cfg.checkpoint.keep_best,
+        )
+
+
 class CheckpointStore:
     """Store one Run and config per namespace, with a single writer per Run.
 
@@ -85,24 +108,16 @@ class CheckpointStore:
     """
 
     @with_backoff()
-    def __init__(
-        self,
-        uri: str,
-        *,
-        run_id: str = "",
-        config_hash: str = "",
-        keep_last: int = 3,
-        keep_best: bool = True,
-    ):
-        if keep_last < 1:
+    def __init__(self, settings: StoreSettings) -> None:
+        if settings.keep_last < 1:
             raise ValueError("keep_last must be positive")
-        self._keep_last = keep_last
-        self._keep_best = keep_best
-        self._fs, base = fsspec.core.url_to_fs(uri)
-        scope = sha256(json.dumps([run_id, config_hash]).encode()).hexdigest()
+        self._keep_last = settings.keep_last
+        self._keep_best = settings.keep_best
+        self._fs, base = fsspec.core.url_to_fs(settings.uri)
+        scope = sha256(json.dumps([settings.run_id, settings.config_hash]).encode()).hexdigest()
         self._root = f"{base.rstrip('/')}/{scope}"
-        self._run_id = run_id
-        self._config_hash = config_hash
+        self._run_id = settings.run_id
+        self._config_hash = settings.config_hash
 
     @with_backoff()
     def save(
@@ -246,7 +261,5 @@ class CheckpointStore:
     def restore(self, ckpt: Checkpoint, dest_dir: Path) -> None:
         """Verify and publish the adapter into an empty or absent local directory."""
         self._check_manifest(ckpt)
-        dest_dir.parent.mkdir(parents=True, exist_ok=True)
-        with TemporaryDirectory(dir=dest_dir.parent) as tmp:
-            self._read(ckpt, Path(tmp))
-            Path(tmp).replace(dest_dir)
+        with atomic_dir(dest_dir) as tmp:
+            self._read(ckpt, tmp)

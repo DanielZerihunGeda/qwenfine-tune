@@ -47,7 +47,7 @@ def test_explicit_final_answer_beats_incidental_numbers(response, answer):
 
 def test_evaluate_combines_heldout_perplexity_and_exact_match():
     config = load_config("qwen3-14b")
-    _, heldout = load_data(config.data, mock=True)
+    _, heldout = load_data(config.data, synthetic=True)
     # MockBackend echoes each question after a thinking block.
     tasks = [
         Task("a", r"\boxed{\frac{1}{3}}", r"\frac{1}{3}"),
@@ -65,7 +65,7 @@ def test_evaluate_combines_heldout_perplexity_and_exact_match():
 @pytest.mark.parametrize("empty", ["heldout", "tasks"])
 def test_eval_needs_both_datasets(empty):
     cfg = load_config("qwen3-14b")
-    _, heldout = load_data(cfg.data, mock=True)
+    _, heldout = load_data(cfg.data, synthetic=True)
     with pytest.raises(ValueError, match="non-empty"):
         evaluate(
             MockBackend(),
@@ -94,7 +94,7 @@ def test_judge_can_score_chat_on_the_same_heldout_data():
 def test_eval_emits_span_and_metrics_without_prompts(monkeypatch):
     monkeypatch.delenv("OTEL_EXPORTER_OTLP_ENDPOINT", raising=False)
     cfg = load_config("qwen3-14b", ["observability.exporter=memory"])
-    _, heldout = load_data(cfg.data, mock=True)
+    _, heldout = load_data(cfg.data, synthetic=True)
     obs.setup_telemetry(cfg)
     try:
         with obs.traced("train.run"):
@@ -134,10 +134,10 @@ def test_pinned_test_subset_has_reproducible_ids_and_intact_math_answers():
 
 
 def test_offline_mock_tasks_have_distinct_lineage_and_mixed_results():
-    tasks = load_task_set(mock=True)
+    tasks = load_task_set(synthetic=True)
     assert all(task.id.startswith("mock/") for task in tasks)
     cfg = load_config("qwen3-14b")
-    _, heldout = load_data(cfg.data, mock=True)
+    _, heldout = load_data(cfg.data, synthetic=True)
     assert evaluate(MockBackend(), cfg, heldout, tasks).exact_match == 0.5
 
 

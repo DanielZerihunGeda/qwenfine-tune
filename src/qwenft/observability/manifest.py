@@ -5,13 +5,15 @@ import subprocess
 import sys
 from collections.abc import Mapping
 from datetime import UTC, datetime
+from enum import StrEnum
 from importlib import metadata
 from pathlib import Path
 from typing import Self
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, computed_field
 
 from qwenft.config import RunConfig
+from qwenft.files import write_text_atomic
 from qwenft.security import redact_mapping
 
 from .telemetry import current_trace_id
@@ -59,10 +61,47 @@ def _versions() -> dict[str, str | None]:
     return versions
 
 
-class RunManifest(BaseModel):
-    """Create inside the Run's root span. Retain extension fields across updates."""
+class RunStatus(StrEnum):
+    """DEGRADED: training finished but the final Evaluation Gate failed."""
 
-    model_config = ConfigDict(extra="allow")
+    RUNNING = "RUNNING"
+    SUCCEEDED = "SUCCEEDED"
+    DEGRADED = "DEGRADED"
+    FAILED = "FAILED"
+    INTERRUPTED = "INTERRUPTED"
+
+    @property
+    def finished(self) -> bool:
+        """Re-running a Run in a finished state is a no-op."""
+        return self in {RunStatus.SUCCEEDED, RunStatus.DEGRADED, RunStatus.FAILED}
+
+
+class _Record(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+class RollbackRecord(_Record):
+    trigger: str
+    step: int
+    restored_step: int
+    lr: float
+    skipped_window: tuple[int, int]
+
+
+class OOMFallback(_Record):
+    step: int
+    batch: int
+    grad_accum: int
+
+
+class GateDecision(_Record):
+    passed: bool
+    reasons: list[str]
+
+
+class RunManifest(BaseModel):
+    """Create inside the Run's root span."""
+
     run_id: str
     model: str
     git_sha: str | None
@@ -75,7 +114,20 @@ class RunManifest(BaseModel):
     trace_id: str | None
     started_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
     ended_at: datetime | None = None
-    status: str = "RUNNING"
+    status: RunStatus = RunStatus.RUNNING
+    # Run-level Rollback policy state, kept here so that it survives an interruption.
+    rollback_history: list[RollbackRecord] = []
+    oom_fallbacks: list[OOMFallback] = []
+    skipped_windows: list[tuple[int, int]] = []
+    resumed_from_step: int | None = None
+    final_eval: dict[str, float] | None = None
+    gate: GateDecision | None = None
+    export: dict[str, JsonValue] | None = None
+
+    @computed_field  # type: ignore[prop-decorator]
+    @property
+    def rollbacks(self) -> int:
+        return len(self.rollback_history)
 
     @classmethod
     def create(cls, cfg: RunConfig, run_id: str, dataset_fingerprints: Mapping[str, str]) -> Self:
@@ -93,17 +145,14 @@ class RunManifest(BaseModel):
             trace_id=current_trace_id(),
         )
 
-    def finish(self, status: str) -> None:
+    def finish(self, status: RunStatus) -> None:
         self.status = status
         self.ended_at = datetime.now(UTC)
         self.gpu = self.gpu or _gpu()
 
     def write(self, run_dir: Path) -> None:
-        run_dir.mkdir(parents=True, exist_ok=True)
-        pending = run_dir / "run.json.tmp"
         data = redact_mapping(self.model_dump(mode="json"))
-        pending.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
-        pending.replace(run_dir / "run.json")
+        write_text_atomic(run_dir / "run.json", json.dumps(data, indent=2) + "\n")
 
     @classmethod
     def read(cls, run_dir: Path) -> Self:

@@ -123,9 +123,11 @@ def _test_rows(name: str, revision: str, *config: str) -> _Rows:
     return rows
 
 
-def load_task_set(*, mock: bool = False, rows: tuple[_Rows, _Rows] | None = None) -> list[Task]:
+def load_task_set(
+    *, synthetic: bool = False, rows: tuple[_Rows, _Rows] | None = None
+) -> list[Task]:
     """Sample the two pinned test splits. Local copies must preserve row order."""
-    if mock:
+    if synthetic:
         return [Task("mock/1", "Repeat 125.", "125"), Task("mock/2", "What is 3 + 4?", "7")]
     if rows is None:
         rows = _test_rows(_GSM, _GSM_REVISION, "main"), _test_rows(_MATH, _MATH_REVISION)

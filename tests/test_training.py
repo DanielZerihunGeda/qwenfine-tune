@@ -7,6 +7,7 @@ from uuid import uuid4
 import pytest
 
 from qwenft import observability as obs
+from qwenft.backends import BackendName
 from qwenft.config import ConfigError, load_config
 from qwenft.incidents import IncidentReporter
 from qwenft.training import RunStatus, train
@@ -79,7 +80,12 @@ def run(tmp_path, sink):
         tracker = tracker or FakeTracker()
         reporter = IncidentReporter(tmp_path, sinks=[sink])
         result = train(
-            cfg, "mock", run_id=run_id, runs_dir=tmp_path, reporter=reporter, tracker=tracker
+            cfg,
+            BackendName.mock,
+            run_id=run_id,
+            runs_dir=tmp_path,
+            reporter=reporter,
+            tracker=tracker,
         )
         return result, tracker
 
@@ -278,7 +284,7 @@ def test_incident_report_write_failure_does_not_crash_the_run(tmp_path, caplog):
     blocked.write_text("")
     result = train(
         config(**{"faults.nan_step": 7}),
-        "mock",
+        BackendName.mock,
         runs_dir=tmp_path,
         reporter=IncidentReporter(blocked),
         tracker=FakeTracker(),
@@ -307,7 +313,7 @@ def test_slow_incident_delivery_does_not_stall_training(tmp_path):
     sink = SlowSink()
     result = train(
         config(**{"faults.nan_step": 7}),
-        "mock",
+        BackendName.mock,
         runs_dir=tmp_path,
         reporter=IncidentReporter(tmp_path, sinks=[sink]),
         tracker=FinishTracker(),

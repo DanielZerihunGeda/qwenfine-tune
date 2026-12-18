@@ -6,7 +6,7 @@ from statistics import mean, stdev
 
 import pytest
 
-from qwenft.backends import MockBackend, StepResult, get_backend
+from qwenft.backends import BackendName, MockBackend, StepResult, get_backend
 from qwenft.config import FaultPlan, TrainConfig, load_config
 from qwenft.resilience import FatalError, OOMError, oom_fallback
 
@@ -113,7 +113,7 @@ def test_persistent_spike_still_exceeds_three_sigma_after_rollback(tmp_path: Pat
 
 def test_mock_generation_and_token_counts_with_and_without_thinking() -> None:
     cfg = load_config("qwen3-14b", ["train.lr=0.001"])
-    backend = get_backend("mock", cfg)
+    backend = get_backend(BackendName.mock, cfg)
     backend.load(cfg.model)
     backend.prepare_lora(cfg.model.lora)
     assert backend.train_step(BATCH).lr == 0.001

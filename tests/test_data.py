@@ -211,7 +211,7 @@ def test_local_jsonl_replaces_the_mix_for_both_backends(tmp_path):
     path.write_text("\n".join(json.dumps(row) for row in rows))
     cfg = DataConfig(jsonl_path=str(path), heldout_fraction=0.2)
     training, heldout = data.load_data(cfg)
-    assert (training, heldout) == data.load_data(cfg, mock=True)
+    assert (training, heldout) == data.load_data(cfg, synthetic=True)
     assert len(heldout) == 2
     assert len(training) == 8
     assert all(row in rows for row in training + heldout)
@@ -220,14 +220,14 @@ def test_local_jsonl_replaces_the_mix_for_both_backends(tmp_path):
 
 def test_mock_backend_can_use_the_notebook_mix_offline():
     cfg = DataConfig(chat_ratio=0.5)
-    training, heldout = data.load_data(cfg, mock=True)
+    training, heldout = data.load_data(cfg, synthetic=True)
     assert training and heldout
     mixed = training + heldout
     assert (
         sum(row["messages"][0]["content"].endswith(" /no_think") for row in mixed)
         == len(mixed) // 2
     )
-    assert (training, heldout) == data.load_data(cfg, mock=True)
+    assert (training, heldout) == data.load_data(cfg, synthetic=True)
 
 
 @pytest.mark.parametrize(("start", "end"), [(-1, 0), (3, 1)])
