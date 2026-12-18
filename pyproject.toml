@@ -26,6 +26,8 @@ gpu = [
 ]
 tracking = ["mlflow==3.18.2"]
 serve = ["vllm==0.35.0"]
+# fsspec filesystems for s3:// and gs:// Checkpoint URIs, released in step with fsspec.
+cloud = ["s3fs==2025.9.0", "gcsfs==2025.9.0"]
 
 [project.scripts]
 qwenft = "qwenft.cli:app"

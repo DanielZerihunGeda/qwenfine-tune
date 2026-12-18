@@ -39,9 +39,13 @@ Drive for Runs and Checkpoints, and calls `qwenft train`, then `eval`, `generate
 On any other GPU host, install the `gpu` extra and use the default Unsloth Backend:
 
 ```bash
-uv sync --locked --extra gpu
+uv sync --locked --extra gpu --extra cloud
 uv run qwenft train --model qwen3-14b --resume qwen3-run-1 --set checkpoint.uri=s3://bucket/checkpoints
 ```
+
+`checkpoint.uri` takes a local path, a mounted Google Drive folder or any fsspec URI. `s3://`
+and `gs://` URIs need the `cloud` extra (`s3fs` and `gcsfs`); without it they fail with an
+error naming the missing package.
 
 ## Commands
 
@@ -167,7 +171,8 @@ uv run qwenft version
 ```
 
 Optional extras include `uv sync --extra gpu` (unsloth, torch, transformers, trl,
-datasets), `--extra tracking` (mlflow), `--extra serve` (vllm). Tests never need them.
+datasets), `--extra tracking` (mlflow), `--extra serve` (vllm) and `--extra cloud` (s3fs and
+gcsfs for `s3://` and `gs://` Checkpoints). Tests never need them.
 
 ## Version pins
 
