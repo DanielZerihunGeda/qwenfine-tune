@@ -44,6 +44,8 @@ from qwenft.resilience import FatalError, oom_fallback
 
 _log = logging.getLogger(__name__)
 
+CONFIG_FILE = "config.json"
+
 Evaluator = Callable[[Backend, RunConfig, Batch, Sequence[Task]], EvalResult]
 
 
@@ -154,6 +156,7 @@ class Trainer:
             return RunStatus(previous.status)
         if previous is None:
             self.manifest = RunManifest.create(self.cfg, self.run_id, self.data.fingerprints())
+            self._write_config()
         else:
             self._continue(previous)
         self._write_manifest()
@@ -170,6 +173,17 @@ class Trainer:
         except BaseException:
             self._finish(RunStatus.INTERRUPTED)
             raise
+
+    def _write_config(self) -> None:
+        """Record the Run config so that later commands can rebuild the Run.
+
+        Kept apart from run.json, whose token redaction would rewrite field names such as
+        hf_id. Secrets never live in the config, and run.json's config_hash verifies it.
+        """
+        self.run_dir.mkdir(parents=True, exist_ok=True)
+        pending = self.run_dir / "config.json.tmp"
+        pending.write_text(self.cfg.model_dump_json(indent=2) + "\n", encoding="utf-8")
+        pending.replace(self.run_dir / CONFIG_FILE)
 
     def _previous_manifest(self) -> RunManifest | None:
         if not (self.run_dir / "run.json").exists():
@@ -396,7 +410,14 @@ class Trainer:
 _RUN_ID = re.compile(r"[A-Za-z0-9_-][A-Za-z0-9_.-]*")
 
 
-def _new_run_id() -> str:
+def check_run_id(run_id: str) -> str:
+    """Return a run id that is safe to use as a directory name, or raise ConfigError."""
+    if not _RUN_ID.fullmatch(run_id):
+        raise ConfigError(f"Invalid run id {run_id!r}: use letters, digits, '.', '_' or '-'")
+    return run_id
+
+
+def new_run_id() -> str:
     return f"{datetime.now(UTC):%Y%m%d-%H%M%S}-{uuid4().hex[:8]}"
 
 
@@ -410,10 +431,7 @@ def train(
     tracker: Tracker | None = None,
 ) -> TrainResult:
     """Start a Run, or resume the Run named by run_id, with the named Backend."""
-    if run_id is None:
-        run_id = _new_run_id()
-    elif not _RUN_ID.fullmatch(run_id):
-        raise ConfigError(f"Invalid run id {run_id!r}: use letters, digits, '.', '_' or '-'")
+    run_id = new_run_id() if run_id is None else check_run_id(run_id)
     store_type: Callable[..., CheckpointStore] = CheckpointStore
     if backend == "mock" and cfg.faults.corrupt_step:
         store_type = partial(CorruptingCheckpointStore, faults=cfg.faults)

@@ -225,6 +225,19 @@ def load_config(
         raise ConfigError(f"Could not read Model Config {name}.yaml") from None
     if not isinstance(raw, dict):
         raise ConfigError(f"Expected a mapping in {name}.yaml")
+    return _validated(raw, overrides)
+
+
+def with_overrides(
+    cfg: RunConfig, overrides: Mapping[str, object] | Sequence[str] | None
+) -> RunConfig:
+    """Apply overrides to an existing Run config, such as the one recorded in run.json."""
+    return _validated(cfg.model_dump(), overrides)
+
+
+def _validated(
+    raw: dict[str, object], overrides: Mapping[str, object] | Sequence[str] | None
+) -> RunConfig:
     if isinstance(overrides, Mapping):
         _merge(raw, overrides)
     else:
