@@ -1,0 +1,3 @@
+model:
+  hf_id: unsloth/gemma-3-12b-it
+  chat_template: gemma-3

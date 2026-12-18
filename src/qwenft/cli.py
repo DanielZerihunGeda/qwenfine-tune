@@ -16,3 +16,12 @@ def main() -> None:
 def version() -> None:
     """Print the installed qwenft version."""
     typer.echo(_package_version("qwenft"))
+
+
+@app.command()
+def models() -> None:
+    """List the registered Model Config names."""
+    from qwenft.config import list_models
+
+    for name in list_models():
+        typer.echo(name)
