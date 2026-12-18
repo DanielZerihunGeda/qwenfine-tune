@@ -1,0 +1,3 @@
+model:
+  hf_id: unsloth/Qwen3-14B
+  chat_template: qwen3

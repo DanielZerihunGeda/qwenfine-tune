@@ -1,0 +1,92 @@
+[project]
+name = "qwenft"
+version = "0.1.0"
+description = "Production-grade, model-agnostic Unsloth fine-tuning and inference pipeline"
+readme = "README.md"
+requires-python = "==3.11.15"
+dependencies = [
+    "pydantic==2.14.4",
+    "typer==0.29.4",
+    "pyyaml==6.0.5",
+    "tenacity==9.2.1",
+    "fsspec==2025.9.0",  # Highest version supported by datasets 4.3.0.
+    "opentelemetry-api==1.46.2",
+    "opentelemetry-sdk==1.46.2",
+    "opentelemetry-exporter-otlp==1.46.2",
+]
+
+[project.optional-dependencies]
+gpu = [
+    "unsloth==2026.2.1",
+    "torch==2.9.1",
+    "peft==0.22.0",
+    "transformers==4.57.6",
+    "trl==0.22.2",
+    "datasets==4.3.0",
+]
+tracking = ["mlflow==3.18.2"]
+serve = ["vllm==0.35.0"]
+# fsspec filesystems for s3:// and gs:// Checkpoint URIs, released in step with fsspec.
+cloud = ["s3fs==2025.9.0", "gcsfs==2025.9.0"]
+
+[project.scripts]
+qwenft = "qwenft.cli:app"
+
+[dependency-groups]
+dev = [
+    "packaging==26.4",
+    "pytest==9.2.0",
+    "pytest-cov==7.1.0",
+    "ruff==0.17.8",
+    "mypy==2.5.0",
+    "types-PyYAML==6.0.12.20261217",
+]
+
+[tool.uv]
+required-version = "==0.10.8"
+# unsloth and vllm pin incompatible torch builds; resolve the extras separately.
+conflicts = [[{ extra = "gpu" }, { extra = "serve" }]]
+
+[build-system]
+requires = ["hatchling==1.33.0"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/qwenft"]
+
+[tool.hatch.build.targets.wheel.force-include]
+"configs/models" = "qwenft/configs/models"
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+src = ["src", "tests"]
+extend-exclude = [".claude"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "SIM", "RUF"]
+
+[tool.mypy]
+python_version = "3.11"
+strict = true
+files = ["src"]
+mypy_path = "src"
+exclude = ["^\\.claude/"]
+
+[[tool.mypy.overrides]]
+module = [
+    "unsloth.*",
+    "peft.*",
+    "trl.*",
+    "datasets.*",
+    "mlflow.*",
+    "vllm.*",
+    "torch.*",
+    "huggingface_hub.*",
+]
+ignore_missing_imports = true
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+norecursedirs = [".*", "*.egg", "build", "dist", "node_modules", "venv"]
+addopts = "-ra"
