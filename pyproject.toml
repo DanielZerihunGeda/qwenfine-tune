@@ -3,41 +3,49 @@ name = "qwenft"
 version = "0.1.0"
 description = "Production-grade, model-agnostic Unsloth fine-tuning and inference pipeline"
 readme = "README.md"
-requires-python = ">=3.11,<3.13"
+requires-python = "==3.11.15"
 dependencies = [
-    "pydantic>=2",
-    "typer>=0.12",
-    "pyyaml>=6",
-    "tenacity>=8",
-    "fsspec>=2024.2",
-    "opentelemetry-api>=1.24",
-    "opentelemetry-sdk>=1.24",
-    "opentelemetry-exporter-otlp>=1.24",
+    "pydantic==2.14.4",
+    "typer==0.29.4",
+    "pyyaml==6.0.5",
+    "tenacity==9.2.1",
+    "fsspec==2025.9.0",  # Highest version supported by datasets 4.3.0.
+    "opentelemetry-api==1.46.2",
+    "opentelemetry-sdk==1.46.2",
+    "opentelemetry-exporter-otlp==1.46.2",
 ]
 
 [project.optional-dependencies]
-gpu = ["unsloth>=2025.10", "torch>=2.6", "trl>=0.22", "datasets>=3.4"]
-tracking = ["mlflow>=2.16"]
-serve = ["vllm>=0.10"]
+gpu = [
+    "unsloth==2026.2.1",
+    "torch==2.9.1",
+    "transformers==4.57.6",
+    "trl==0.22.2",
+    "datasets==4.3.0",
+]
+tracking = ["mlflow==3.18.2"]
+serve = ["vllm==0.35.0"]
 
 [project.scripts]
 qwenft = "qwenft.cli:app"
 
 [dependency-groups]
 dev = [
-    "pytest>=8",
-    "pytest-cov>=5",
-    "ruff>=0.6",
-    "mypy>=1.11",
-    "types-PyYAML",
+    "packaging==26.4",
+    "pytest==9.2.0",
+    "pytest-cov==7.1.0",
+    "ruff==0.17.8",
+    "mypy==2.5.0",
+    "types-PyYAML==6.0.12.20261217",
 ]
 
 [tool.uv]
+required-version = "==0.10.8"
 # unsloth and vllm pin incompatible torch builds; resolve the extras separately.
 conflicts = [[{ extra = "gpu" }, { extra = "serve" }]]
 
 [build-system]
-requires = ["hatchling"]
+requires = ["hatchling==1.33.0"]
 build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
