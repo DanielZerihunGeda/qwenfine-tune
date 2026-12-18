@@ -1,0 +1,114 @@
+"""Retry policy and CUDA memory recovery for Runs."""
+
+import errno
+import logging
+import time
+from collections.abc import Callable
+from typing import ParamSpec, TypeVar
+from urllib.error import URLError
+
+from opentelemetry import trace
+from tenacity import (
+    RetryCallState,
+    retry,
+    retry_if_exception,
+    stop_after_attempt,
+    wait_exponential_jitter,
+)
+
+
+class RetryableError(Exception):
+    """A transient failure that may succeed after waiting."""
+
+
+class FatalError(Exception):
+    """A failure that must stop the operation."""
+
+
+class OOMError(Exception):
+    """CUDA memory pressure requiring a smaller batch."""
+
+
+_TRANSIENT = {
+    errno.EAGAIN,
+    errno.EINTR,
+    errno.ENETDOWN,
+    errno.ENETUNREACH,
+    errno.EHOSTUNREACH,
+    errno.ETIMEDOUT,
+}
+
+
+def classify(exc: BaseException) -> type[RetryableError | FatalError | OOMError]:
+    """Return the recovery category, defaulting unknown errors to fatal."""
+    if isinstance(exc, FatalError):
+        return FatalError
+    if isinstance(exc, RetryableError):
+        return RetryableError
+    # torch.cuda.OutOfMemoryError can be an alias of torch.OutOfMemoryError.
+    cls = type(exc)
+    if (
+        isinstance(exc, OOMError)
+        or (cls.__name__ == "OutOfMemoryError" and cls.__module__ in {"torch", "torch.cuda"})
+        or "cuda out of memory" in str(exc).lower()
+    ):
+        return OOMError
+    # urllib exposes status directly, requests/httpx attach a response.
+    response = getattr(exc, "response", exc)
+    status = getattr(response, "status_code", getattr(response, "status", None))
+    if isinstance(status, int):
+        return RetryableError if status == 429 or 500 <= status < 600 else FatalError
+    if isinstance(exc, URLError) and isinstance(exc.reason, OSError):
+        return classify(exc.reason)
+    if isinstance(exc, ConnectionError | TimeoutError):
+        return RetryableError
+    if isinstance(exc, OSError) and exc.errno in _TRANSIENT:
+        return RetryableError
+    return FatalError
+
+
+P = ParamSpec("P")
+T = TypeVar("T")
+
+
+def _record_attempt(state: RetryCallState) -> None:
+    operation = getattr(state.fn, "__qualname__", "operation")
+    logging.getLogger(__name__).info("%s attempt %d", operation, state.attempt_number)
+    trace.get_current_span().add_event(
+        "backoff.attempt", {"operation": operation, "attempt": state.attempt_number}
+    )
+
+
+def with_backoff(
+    *,
+    attempts: int = 6,
+    base: float = 2,
+    cap: float = 300,
+    sleep: Callable[[float], None] = time.sleep,
+) -> Callable[[Callable[P, T]], Callable[P, T]]:
+    """Decorate a synchronous operation. Delays are in seconds."""
+    return retry(
+        before=_record_attempt,
+        sleep=sleep,
+        retry=retry_if_exception(lambda exc: classify(exc) is RetryableError),
+        stop=stop_after_attempt(attempts),
+        wait=wait_exponential_jitter(multiplier=base, max=cap),
+        reraise=True,
+    )
+
+
+def oom_fallback(fn: Callable[[int, int], T], batch: int, grad_accum: int) -> T:
+    """Call fn(batch, grad_accum), reducing the batch once after CUDA OOM."""
+    try:
+        return fn(batch, grad_accum)
+    except Exception as exc:
+        if classify(exc) is not OOMError:
+            raise
+
+    # Leave the exception handler first so its traceback can release tensors.
+    try:
+        return fn(max(1, batch // 2), grad_accum * 2)
+    except Exception as exc:
+        if classify(exc) is OOMError:
+            raise FatalError("CUDA out of memory after retry") from exc
+        raise
