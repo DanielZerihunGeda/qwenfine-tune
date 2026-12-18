@@ -11,7 +11,7 @@ from typing import Protocol
 
 from qwenft.backends import Backend
 from qwenft.config import ExportConfig, GateConfig
-from qwenft.evaluation import EvalGate, EvalResult
+from qwenft.evaluation import EvalResult, EvaluationGate
 from qwenft.observability import NullTracker, RunManifest, Tracker, traced
 from qwenft.resilience import FatalError, with_backoff
 from qwenft.security import get_secret
@@ -103,7 +103,7 @@ def export_run(
     tracker = tracker or NullTracker()
     kind = export_cfg.kind
     run = RunManifest.read(run_dir)
-    decision = EvalGate(gate).check(eval_result)
+    decision = EvaluationGate(gate).check(eval_result)
     if not decision.passed:
         _record(run_dir, {"status": "REFUSED", "kind": kind, "reasons": decision.reasons})
         tracker.log_params({"export.status": "REFUSED", "export.kind": kind})

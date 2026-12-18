@@ -151,7 +151,7 @@ class GateResult:
 
 
 @dataclass(frozen=True)
-class EvalGate:
+class EvaluationGate:
     thresholds: GateConfig
 
     def check(self, result: EvalResult | Mapping[str, object]) -> GateResult:

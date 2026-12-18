@@ -25,14 +25,14 @@ uv run qwenft generate --run demo --backend mock --no-thinking --prompt "Say hi"
 uv run qwenft export --run demo --backend mock
 ```
 
-Turn off `observability.github_issues` for experiments like this one, otherwise each
+Turn off `observability.github_issues` for trial Runs like this one, otherwise each
 Incident opens a real GitHub issue through your authenticated `gh`.
 
 ## Quickstart: Colab GPU
 
 Open `notebooks/colab_launcher.ipynb` in Colab on a GPU runtime and run all cells. It
-installs the tagged release `qwenft[gpu,tracking]` (so every dependency is at its pinned
-version), copies optional secrets from Colab `userdata` into the environment, mounts Google
+installs `qwenft[gpu,tracking]` from the release tag `v0.1.0` (so every dependency is at its
+pinned version), copies optional secrets from Colab `userdata` into the environment, mounts Google
 Drive for Runs and Checkpoints, and calls `qwenft train`, then `eval`, `generate` and
 `export`. Re-running the notebook after a disconnect resumes the same Run.
 

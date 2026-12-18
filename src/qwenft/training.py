@@ -28,7 +28,7 @@ from qwenft.checkpoints import Checkpoint, CheckpointStore
 from qwenft.config import ConfigError, RunConfig
 from qwenft.data import BatchIterator, Record, fingerprint, load_data
 from qwenft.degradation import DegradationMonitor, Trigger
-from qwenft.evaluation import EvalGate, EvalResult, Task, evaluate, load_task_set
+from qwenft.evaluation import EvalResult, EvaluationGate, Task, evaluate, load_task_set
 from qwenft.incidents import Incident, IncidentReporter
 from qwenft.observability import (
     RunManifest,
@@ -226,7 +226,7 @@ class Trainer:
                 )
         if result is None:  # Resumed from the final Checkpoint.
             result = self._evaluate()
-        gate = EvalGate(self.cfg.gate).check(result)
+        gate = EvaluationGate(self.cfg.gate).check(result)
         setattr(self.manifest, "final_eval", result.metrics())  # noqa: B010
         setattr(self.manifest, "gate", {"passed": gate.passed, "reasons": gate.reasons})  # noqa: B010
         return self._finish(RunStatus.SUCCEEDED if gate.passed else RunStatus.DEGRADED)

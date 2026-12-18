@@ -4,7 +4,14 @@ from qwenft import observability as obs
 from qwenft.backends import MockBackend
 from qwenft.config import GateConfig, load_config
 from qwenft.data import load_data
-from qwenft.evaluation import EvalGate, EvalResult, Task, evaluate, extract_answer, load_task_set
+from qwenft.evaluation import (
+    EvalResult,
+    EvaluationGate,
+    Task,
+    evaluate,
+    extract_answer,
+    load_task_set,
+)
 
 
 @pytest.mark.parametrize(
@@ -135,7 +142,7 @@ def test_offline_mock_tasks_have_distinct_lineage_and_mixed_results():
 
 
 def test_gate_allows_equality_and_reports_all_violations():
-    gate = EvalGate(
+    gate = EvaluationGate(
         GateConfig(max_heldout_loss=2.0, max_perplexity=8, min_exact_match=0.5, min_judge_score=3)
     )
     passed = gate.check(EvalResult(2, 8, 0.5, 3))
@@ -150,13 +157,13 @@ def test_gate_allows_equality_and_reports_all_violations():
 @pytest.mark.parametrize("metric", ["heldout_loss", "perplexity", "exact_match", "judge_score"])
 def test_gate_fails_closed_on_missing_required_metrics(metric):
     metrics = EvalResult(1, 2.72, 0.7, 0.9).metrics()
-    assert EvalGate(GateConfig()).check(metrics).passed
+    assert EvaluationGate(GateConfig()).check(metrics).passed
     del metrics[metric]
-    gate = EvalGate(GateConfig(min_judge_score=0.5))
+    gate = EvaluationGate(GateConfig(min_judge_score=0.5))
     decision = gate.check(metrics)
     assert not decision.passed
     assert metric in decision.reasons[0]
-    assert EvalGate(GateConfig()).check(metrics).passed == (metric == "judge_score")
+    assert EvaluationGate(GateConfig()).check(metrics).passed == (metric == "judge_score")
 
 
 @pytest.mark.parametrize(
@@ -177,6 +184,6 @@ def test_gate_fails_closed_on_missing_required_metrics(metric):
 def test_gate_blocks_invalid_metrics_even_with_default_thresholds(metric, bad_value):
     metrics = EvalResult(1, 2.72, 0.7).metrics()
     metrics[metric] = bad_value
-    decision = EvalGate(GateConfig()).check(metrics)
+    decision = EvaluationGate(GateConfig()).check(metrics)
     assert not decision.passed
     assert metric in decision.reasons[0]
