@@ -1,6 +1,6 @@
 # Spec: end-to-end Unsloth fine-tuning + inference pipeline
 
-> Source of truth: GitHub issue [#1](https://github.com/DanielZerihunGeda/qwenfine-tune/issues/1). This file mirrors it, so update both together. Tickets are #1's sub-issues (#2 done; #3–#15 and #17 open).
+> Source of truth: GitHub issue [#1](https://github.com/DanielZerihunGeda/qwenfine-tune/issues/1). This file mirrors it, so update both together. Tickets are #1's sub-issues (#2–#15 and #17, all done).
 
 ## Problem Statement
 
@@ -19,7 +19,7 @@ A model-agnostic fine-tuning and inference pipeline, packaged as a Python librar
 
 Once the final **Evaluation Gate** passes, the user can generate text (thinking on or off), serve the model, or export it. Development and CI never download model weights: everything is exercised through a mock **Backend** on CPU.
 
-**Current state:** the scaffold ticket (#2) is merged into `feat/finetune-pipeline`. It provides the package, a command-line app with only a `version` command, CI (ruff, mypy strict, pytest), ADRs 0001–0005 and `GLOSSARY.md`. Everything below that is not part of the scaffold remains to be built.
+**Current state:** all tickets (#2–#15, #17) are merged into `feat/finetune-pipeline`, along with the final code-review fixes.
 
 ## User Stories
 
@@ -98,7 +98,7 @@ Once the final **Evaluation Gate** passes, the user can generate text (thinking 
 - **Inference:** generate with a thinking toggle and per-mode default sampling (thinking: temp 0.6, top_p 0.95, top_k 20, 1024 tokens; non-thinking: temp 0.7, top_p 0.8, top_k 20, 256 tokens), JSONL batch in and out, and a vLLM server launcher (optional extra, arguments built from config, LoRA path supported).
 - **Export:** gated on the Evaluation Gate. Supports lora, merged_16bit and gguf (configurable quant methods), writes an export manifest, and can optionally push to the Hub (off by default).
 - **Command-line tool:** `train`, `eval`, `generate`, `serve`, `export`, `models` and `version`. `--backend mock|unsloth`, repeatable `--set key=value`, `--resume <run id>`. Exit codes as in user story 55.
-- **Packaging:** Python 3.11 with `uv`. The core dependencies stay light. Optional extras: `gpu`, `tracking` and `serve`. `gpu` and `serve` are declared as conflicting so the resolver keeps their torch builds separate.
+- **Packaging:** Python 3.11 with `uv`. The core dependencies stay light. Optional extras: `gpu`, `tracking`, `serve` and `cloud` (s3fs/gcsfs for `s3://` and `gs://` Checkpoints). `gpu` and `serve` are declared as conflicting so the resolver keeps their torch builds separate.
 - **Version pinning (no `latest`, no floating versions anywhere):**
   - `pyproject.toml`: every runtime dependency, optional extra and dev dependency is pinned exactly (`==`). Floors (`>=`) and unbounded ranges are not allowed. `requires-python` and `.python-version` name an exact patch release (e.g. 3.11.x). `uv.lock` is committed, and CI installs with `--locked`.
   - The docker-compose stack (OpenTelemetry Collector, Jaeger, Prometheus, Grafana, MLflow) and any other container image use explicit version tags, preferably with an `@sha256:` digest. Never `latest` or a tag without a version.
