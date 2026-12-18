@@ -51,6 +51,9 @@ build-backend = "hatchling.build"
 [tool.hatch.build.targets.wheel]
 packages = ["src/qwenft"]
 
+[tool.hatch.build.targets.wheel.force-include]
+"configs/models" = "qwenft/configs/models"
+
 [tool.ruff]
 line-length = 100
 target-version = "py311"
