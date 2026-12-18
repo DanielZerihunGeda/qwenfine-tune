@@ -214,7 +214,11 @@ class Trainer:
         gate = EvaluationGate(self.cfg.gate).check(result)
         self.manifest.final_eval = result.metrics()
         self.manifest.gate = GateDecision(passed=gate.passed, reasons=gate.reasons)
-        return self._finish(RunStatus.SUCCEEDED if gate.passed else RunStatus.DEGRADED)
+        if gate.passed:
+            return self._finish(RunStatus.SUCCEEDED)
+        reasons = "; ".join(gate.reasons)
+        self._file_incident("warn", None, None, f"Final Evaluation Gate failed: {reasons}")
+        return self._finish(RunStatus.DEGRADED)
 
     def _continue(self, previous: RunManifest) -> None:
         """Take over an unfinished Run's manifest and its recorded policy state."""

@@ -274,6 +274,11 @@ def test_failing_final_evaluation_gate_marks_the_run_degraded(run):
     assert data["status"] == "DEGRADED"
     assert data["gate"]["passed"] is False
     assert "exact_match" in data["gate"]["reasons"][0]
+    (incident,) = incidents(result.run_dir)
+    assert incident["severity"] == "warn"
+    assert incident["step"] == 20
+    assert "Evaluation Gate failed" in incident["action_taken"]
+    assert data["gate"]["reasons"][0] in incident["action_taken"]
 
 
 @pytest.mark.parametrize("run_id", ["../escape", "a/b", ".hidden", ""])

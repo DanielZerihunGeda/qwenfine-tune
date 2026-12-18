@@ -142,7 +142,9 @@ Each trigger causes a Rollback: restore the latest good Checkpoint (its SHA-256 
 verified, and a corrupt one is skipped), halve the learning rate, skip the offending data
 window and continue. Each Rollback files a `warn` Incident. After
 `degradation.max_rollbacks` (3) Rollbacks the Run stops, is marked `FAILED`, files a
-`critical` Incident and `qwenft train` exits 3. A CUDA out-of-memory error is retried once
+`critical` Incident and `qwenft train` exits 3. A Run that finishes training but fails its
+final Evaluation Gate is marked `DEGRADED`, files a `warn` Incident with the gate's reasons
+and also exits 3. A CUDA out-of-memory error is retried once
 with half the batch and double the gradient accumulation.
 
 Every Incident is written to `runs/<run id>/incidents/<id>.md` and `.json` (trigger details,
