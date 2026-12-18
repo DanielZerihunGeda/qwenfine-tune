@@ -61,12 +61,16 @@ def spans(name: str) -> list:
     return sorted((s for s in finished if s.name == name), key=lambda s: s.start_time)
 
 
+def completed_steps() -> list:
+    return [span for span in spans("train.step") if "step" in span.attributes]
+
+
 def trained_steps() -> list[int]:
-    return [span.attributes["step"] for span in spans("train.step")]
+    return [span.attributes["step"] for span in completed_steps()]
 
 
 def learning_rates() -> list[float]:
-    return [span.attributes["train.lr"] for span in spans("train.step")]
+    return [span.attributes["train.lr"] for span in completed_steps()]
 
 
 def counters() -> dict[str, float]:
@@ -170,6 +174,20 @@ def test_out_of_memory_halves_the_batch_once_and_keeps_the_effective_batch(run):
     assert manifest(result.run_dir)["oom_fallbacks"] == [{"step": 3, "batch": 1, "grad_accum": 8}]
     assert trained_steps() == list(range(1, 21))
     assert incidents(result.run_dir) == []
+
+
+def test_out_of_memory_again_after_the_fallback_fails_the_run(run, tmp_path):
+    cfg = config(**{"faults.oom_step": [3, 8], "train.batch": 2, "train.grad_accum": 4})
+    with pytest.raises(Exception, match="out of memory"):
+        run(cfg, run_id="oom-twice")
+
+    data = manifest(tmp_path / "oom-twice")
+    assert data["status"] == "FAILED"
+    assert data["oom_fallbacks"] == [{"step": 3, "batch": 1, "grad_accum": 8}]
+    (incident,) = incidents(tmp_path / "oom-twice")
+    assert incident["severity"] == "critical"
+    assert incident["step"] == 7
+    assert max(trained_steps()) == 7
 
 
 def test_interrupted_run_resumes_from_its_latest_checkpoint(run, tmp_path):

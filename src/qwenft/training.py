@@ -267,7 +267,9 @@ class Trainer:
             return outcome
 
         with traced("train.step") as span:
-            result = oom_fallback(step, self._batch, self._grad_accum)
+            # The out-of-memory fallback applies once per Run.
+            fallback = not self.manifest.oom_fallbacks
+            result = oom_fallback(step, self._batch, self._grad_accum, allow_fallback=fallback)
             self._step += 1
             metrics = {
                 "train.loss": result.loss,

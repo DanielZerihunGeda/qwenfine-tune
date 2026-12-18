@@ -135,6 +135,9 @@ class GateConfig(_Config):
 class FaultPlan(_Config):
     """Optional one-based step numbers for the mock Backend. Spike end is exclusive.
 
+    Each oom_step runs out of memory on its first attempt, and on a retry while the
+    microbatch still exceeds oom_threshold rows.
+
     interrupt_after_steps raises KeyboardInterrupt, like Ctrl-C or a lost runtime, once the
     Backend has trained that many steps. A resumed Run has a new Backend that counts again.
     """
@@ -143,7 +146,7 @@ class FaultPlan(_Config):
     spike_start: PositiveInt | None = None
     spike_end: PositiveInt | None = None
     grad_norm_step: PositiveInt | None = None
-    oom_step: PositiveInt | None = None
+    oom_step: PositiveInt | list[PositiveInt] | None = None
     oom_threshold: NonNegativeInt = 1
     corrupt_step: PositiveInt | None = None
     interrupt_after_steps: PositiveInt | None = None

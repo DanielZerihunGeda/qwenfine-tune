@@ -104,17 +104,29 @@ def with_retry_policy(policy: RetryConfig) -> Callable[[Callable[P, T]], Callabl
     return with_backoff(attempts=policy.attempts, base=policy.base_seconds, cap=policy.cap_seconds)
 
 
-def oom_fallback(fn: Callable[[int, int], T], batch: int, grad_accum: int) -> T:
-    """Call fn(batch, grad_accum), reducing the batch once after CUDA OOM."""
+def oom_fallback(
+    fn: Callable[[int, int], T], batch: int, grad_accum: int, *, allow_fallback: bool = True
+) -> T:
+    """Call fn(batch, grad_accum), and after CUDA OOM retry once with half the batch.
+
+    The retry raises gradient accumulation so that every row of the effective batch is
+    still used: double for an even batch. Out of memory is fatal on the retry, at a
+    single-row batch that cannot be halved, or when allow_fallback is False.
+    """
     try:
         return fn(batch, grad_accum)
     except Exception as exc:
         if classify(exc) is not OOMError:
             raise
+        if not allow_fallback:
+            raise FatalError("CUDA out of memory after the fallback was used") from exc
+        if batch == 1:
+            raise FatalError("CUDA out of memory with a single-row batch") from exc
 
     # Leave the exception handler first so its traceback can release tensors.
+    smaller = batch // 2
     try:
-        return fn(max(1, batch // 2), grad_accum * 2)
+        return fn(smaller, -(-batch * grad_accum // smaller))
     except Exception as exc:
         if classify(exc) is OOMError:
             raise FatalError("CUDA out of memory after retry") from exc

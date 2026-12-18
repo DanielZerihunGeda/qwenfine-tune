@@ -93,6 +93,8 @@ def test_rollback_does_not_repeat_transient_faults(tmp_path: Path) -> None:
     backend.save_adapter(tmp_path)
     assert math.isnan(backend.train_step(BATCH).loss)
     assert backend.train_step(BATCH).grad_norm > 10
+    with pytest.raises(OOMError):
+        backend.train_step(BATCH, microbatch_size=1, grad_accum=8)
     backend.train_step(BATCH, microbatch_size=1, grad_accum=8)
     backend.load_adapter(tmp_path)
     clean = MockBackend()
@@ -134,6 +136,15 @@ def test_mock_exports_artifacts(kind: str, tmp_path: Path) -> None:
         resumed = MockBackend()
         resumed.load_adapter(path)
         assert resumed.train_step(BATCH) == backend.train_step(BATCH)
+
+
+def test_oom_at_listed_steps_on_their_first_attempt() -> None:
+    backend = MockBackend(faults=FaultPlan(oom_step=[1, 3]))
+    for step in (1, 2, 3):
+        if step in (1, 3):
+            with pytest.raises(OOMError):
+                backend.train_step(BATCH, microbatch_size=1)
+        backend.train_step(BATCH, microbatch_size=1)
 
 
 def test_oom_with_single_row_exhausts_retry() -> None:

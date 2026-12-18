@@ -147,8 +147,7 @@ def test_oom_fallback_preserves_effective_batch_size():
     assert batches == [(2, 4), (1, 8)]
 
 
-@pytest.mark.parametrize(("batch", "reduced"), [(4, 2), (1, 1)])
-def test_second_oom_is_fatal_and_batch_never_reaches_zero(batch, reduced):
+def test_second_oom_is_fatal():
     batches = []
 
     def train(size, grad_accum):
@@ -156,5 +155,38 @@ def test_second_oom_is_fatal_and_batch_never_reaches_zero(batch, reduced):
         raise OOMError
 
     with pytest.raises(FatalError):
-        oom_fallback(train, batch, 2)
-    assert batches == [(batch, 2), (reduced, 4)]
+        oom_fallback(train, 4, 2)
+    assert batches == [(4, 2), (2, 4)]
+
+
+def test_oom_at_a_single_row_microbatch_is_fatal_without_a_retry():
+    batches = []
+
+    def train(size, grad_accum):
+        batches.append((size, grad_accum))
+        raise OOMError
+
+    with pytest.raises(FatalError):
+        oom_fallback(train, 1, 2)
+    assert batches == [(1, 2)]
+
+
+def test_oom_fallback_for_an_odd_batch_keeps_every_row():
+    batches = []
+
+    def train(size, grad_accum):
+        batches.append((size, grad_accum))
+        if size > 1:
+            raise OOMError
+        return "done"
+
+    assert oom_fallback(train, 3, 4) == "done"
+    assert batches == [(3, 4), (1, 12)]
+
+
+def test_oom_without_a_fallback_left_is_fatal():
+    def train(size, grad_accum):
+        raise OOMError
+
+    with pytest.raises(FatalError, match="out of memory"):
+        oom_fallback(train, 4, 2, allow_fallback=False)

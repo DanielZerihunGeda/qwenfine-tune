@@ -22,6 +22,9 @@ class MockBackend:
         self._fault_step = 0
         self._steps_trained = 0
         self._faults = faults or FaultPlan()
+        oom = self._faults.oom_step
+        self._oom_steps = set(oom if isinstance(oom, list) else [] if oom is None else [oom])
+        self._oom_attempted: int | None = None
 
     def train_step(
         self, batch: Batch, *, microbatch_size: int | None = None, grad_accum: int | None = None
@@ -30,10 +33,11 @@ class MockBackend:
             raise KeyboardInterrupt
         size = self._train.batch if microbatch_size is None else microbatch_size
         parts = microbatches(batch, size, grad_accum)
-        if (
-            self._fault_step + 1 == self._faults.oom_step
-            and len(parts[0]) > self._faults.oom_threshold
+        step = self._fault_step + 1
+        if step in self._oom_steps and (
+            self._oom_attempted != step or len(parts[0]) > self._faults.oom_threshold
         ):
+            self._oom_attempted = step
             raise OOMError("CUDA out of memory")
         self._step += 1
         self._fault_step += 1

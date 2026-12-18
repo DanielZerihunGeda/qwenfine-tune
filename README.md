@@ -145,7 +145,9 @@ window and continue. Each Rollback files a `warn` Incident. After
 `critical` Incident and `qwenft train` exits 3. A Run that finishes training but fails its
 final Evaluation Gate is marked `DEGRADED`, files a `warn` Incident with the gate's reasons
 and also exits 3. A CUDA out-of-memory error is retried once
-with half the batch and double the gradient accumulation.
+with half the batch and double the gradient accumulation, and the Run continues with them.
+This fallback applies once per Run: another out-of-memory error later, or one at a
+single-row batch, fails the Run.
 
 Every Incident is written to `runs/<run id>/incidents/<id>.md` and `.json` (trigger details,
 metrics window, Rollback history, Checkpoint used, config hash, git SHA and trace ID), and
@@ -161,7 +163,7 @@ uv run qwenft train --model qwen3-14b --backend mock --set observability.github_
 uv run qwenft train --model qwen3-14b --backend mock --set observability.github_issues=false --set faults.spike_start=12 --set train.max_steps=80
 ```
 
-The fault plan also has `faults.oom_step`, `faults.grad_norm_step`, `faults.corrupt_step`
+The fault plan also has `faults.oom_step` (a step or a list of steps), `faults.grad_norm_step`, `faults.corrupt_step`
 (corrupt the Checkpoint saved at that step) and `faults.interrupt_after_steps` (stop like
 Ctrl-C after that many steps, to rehearse a resume).
 
