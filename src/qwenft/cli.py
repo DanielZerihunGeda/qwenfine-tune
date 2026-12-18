@@ -9,7 +9,6 @@ import shlex
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
-from enum import StrEnum
 from importlib.metadata import version as _package_version
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -18,10 +17,12 @@ from typing import TYPE_CHECKING, Annotated
 import typer
 from pydantic import ValidationError
 
+from qwenft.backends import BackendName
 from qwenft.config import ConfigError, RunConfig
 from qwenft.export import ExportRefusedError
 from qwenft.inference import BatchInputError
 from qwenft.security import redact
+from qwenft.training import RunFailedError
 
 if TYPE_CHECKING:
     from qwenft.backends import Backend
@@ -30,11 +31,6 @@ if TYPE_CHECKING:
 app = typer.Typer(no_args_is_help=True, help="Unsloth fine-tuning and inference pipeline.")
 
 OK, ERROR, CONFIG_ERROR, DEGRADED = 0, 1, 2, 3
-
-
-class BackendName(StrEnum):
-    mock = "mock"
-    unsloth = "unsloth"
 
 
 RunId = Annotated[str, typer.Option("--run", metavar="RUN_ID", help="A Run in --runs-dir.")]
@@ -62,7 +58,7 @@ def _exit_codes() -> Iterator[None]:
         # A malformed batch input is like a config error: fix the input, do not retry.
         typer.echo(redact(f"Input error: {exc}"), err=True)
         raise typer.Exit(CONFIG_ERROR) from None
-    except ExportRefusedError as exc:
+    except (ExportRefusedError, RunFailedError) as exc:
         typer.echo(redact(str(exc)), err=True)
         raise typer.Exit(DEGRADED) from None
     except Exception as exc:
@@ -107,14 +103,15 @@ def train(
 ) -> None:
     """Start or resume a fine-tuning Run. Exits 3 if the Run ends degraded or failed."""
     from qwenft.config import load_config
-    from qwenft.training import RunStatus, check_run_id, new_run_id
+    from qwenft.observability import RunStatus
+    from qwenft.training import check_run_id, new_run_id
     from qwenft.training import train as run_training
 
     with _exit_codes():
         cfg = load_config(model, overrides or [])
         run_id = new_run_id() if resume is None else check_run_id(resume)
         try:
-            result = run_training(cfg, backend.value, run_id=run_id, runs_dir=runs_dir)
+            result = run_training(cfg, backend, run_id=run_id, runs_dir=runs_dir)
         except KeyboardInterrupt:
             typer.echo(f"Run {run_id} interrupted. Resume it with --resume {run_id}", err=True)
             raise typer.Exit(ERROR) from None
@@ -124,7 +121,7 @@ def train(
 
 
 # Commands on a finished Run may change only how it is used, never how it was trained or gated.
-_RUN_OVERRIDE_SECTIONS = ("inference", "export", "observability")
+_RUN_OVERRIDE_SECTIONS = ("inference", "export", "observability", "retry")
 
 
 @dataclass(frozen=True)
@@ -162,19 +159,13 @@ def _read_run(runs_dir: Path, run_id: str, overrides: list[str] | None) -> _Run:
 def _load_backend(name: BackendName, cfg: RunConfig, run: _Run | None = None) -> "Backend":
     """Load the base model and, for a Run, the adapter from its latest good Checkpoint."""
     from qwenft.backends import get_backend
-    from qwenft.checkpoints import CheckpointStore
+    from qwenft.checkpoints import CheckpointStore, StoreSettings
 
-    backend = get_backend(name.value, cfg)
+    backend = get_backend(name, cfg)
     backend.load(cfg.model)
     backend.prepare_lora(cfg.model.lora)
     if run is not None:
-        store = CheckpointStore(
-            run.trained.checkpoint.uri,
-            run_id=run.run_id,
-            config_hash=run.trained.config_hash(),
-            keep_last=run.trained.checkpoint.keep_last,
-            keep_best=run.trained.checkpoint.keep_best,
-        )
+        store = CheckpointStore(StoreSettings.for_run(run.trained, run.run_id))
         ckpt = store.latest_good()
         if ckpt is None:
             raise RuntimeError(f"Run {run.run_id!r} has no good Checkpoint")
@@ -195,12 +186,12 @@ def export(
     """Export a Run (export.kind: lora, merged_16bit or gguf) once its final Evaluation Gate
     passes. Exits 3 if the export is refused."""
     from qwenft.evaluation import EvalResult
-    from qwenft.export import export_run
+    from qwenft.export import ExportStatus, export_run
     from qwenft.observability import make_tracker, setup_telemetry, shutdown
 
     with _exit_codes():
         run = _read_run(runs_dir, run_id, overrides)
-        final = (run.manifest.model_extra or {}).get("final_eval")
+        final = run.manifest.final_eval
         if final is None:
             raise ExportRefusedError(
                 [f"Run {run_id} has no final evaluation (status {run.manifest.status})"]
@@ -208,17 +199,11 @@ def export(
         loaded = _load_backend(backend, run.cfg, run)
         setup_telemetry(run.cfg, run_id)
         tracker = make_tracker(run.cfg, run_id)
-        status = "FAILED"
+        status = ExportStatus.FAILED
         try:
-            result = export_run(
-                run.run_dir,
-                loaded,
-                run.cfg.export,
-                EvalResult(**final),
-                gate=run.trained.gate,
-                tracker=tracker,
-            )
-            status = "EXPORTED"
+            # Overrides cannot reach the gate, so run.cfg gates as the Run was trained.
+            result = export_run(run.run_dir, loaded, run.cfg, EvalResult(**final), tracker=tracker)
+            status = ExportStatus.EXPORTED
         finally:
             try:
                 tracker.end(status)
@@ -237,7 +222,7 @@ def evaluate(
 
     Prints the metrics and the gate decision as JSON. Exits 3 if the gate fails.
     """
-    from qwenft.evaluation import EvalGate
+    from qwenft.evaluation import EvaluationGate, task_lineage
     from qwenft.evaluation import evaluate as run_evaluation
     from qwenft.observability import setup_telemetry, shutdown
     from qwenft.training import RunData
@@ -245,14 +230,20 @@ def evaluate(
     with _exit_codes():
         run = _read_run(runs_dir, run_id, None)
         loaded = _load_backend(backend, run.cfg, run)
-        data = RunData.load(run.cfg, mock=backend is BackendName.mock)
+        data = RunData.load(run.cfg, backend)
         setup_telemetry(run.cfg, run_id)
         try:
             result = run_evaluation(loaded, run.cfg, data.heldout, data.tasks)
         finally:
             shutdown()
-        gate = EvalGate(run.trained.gate).check(result)
-    report = {"metrics": result.metrics(), "gate": {"passed": gate.passed, "reasons": gate.reasons}}
+        gate = EvaluationGate(run.trained.gate, run.trained.degradation).check(
+            result, best_eval=run.manifest.best_eval
+        )
+    report = {
+        "metrics": result.metrics(),
+        "gate": {"passed": gate.passed, "reasons": gate.reasons},
+        "tasks": [subset.model_dump() for subset in task_lineage(data.tasks)],
+    }
     typer.echo(json.dumps(report, indent=2))
     if not gate.passed:
         raise typer.Exit(DEGRADED)

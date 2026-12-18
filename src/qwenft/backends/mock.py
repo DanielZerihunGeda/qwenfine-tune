@@ -7,7 +7,7 @@ from pathlib import Path
 import fsspec  # type: ignore[import-untyped]
 from pydantic import JsonValue
 
-from qwenft.checkpoints import Checkpoint, CheckpointStore
+from qwenft.checkpoints import Checkpoint, CheckpointStore, StoreSettings
 from qwenft.config import FaultPlan, LoraConfig, ModelConfig, SamplingConfig, TrainConfig
 from qwenft.resilience import OOMError
 
@@ -20,20 +20,28 @@ class MockBackend:
         self._lr = self._train.lr
         self._step = 0
         self._fault_step = 0
+        self._steps_trained = 0
         self._faults = faults or FaultPlan()
+        oom = self._faults.oom_step
+        self._oom_steps = set(oom if isinstance(oom, list) else [] if oom is None else [oom])
+        self._oom_attempted: int | None = None
 
     def train_step(
         self, batch: Batch, *, microbatch_size: int | None = None, grad_accum: int | None = None
     ) -> StepResult:
+        if self._steps_trained == self._faults.interrupt_after_steps:
+            raise KeyboardInterrupt
         size = self._train.batch if microbatch_size is None else microbatch_size
         parts = microbatches(batch, size, grad_accum)
-        if (
-            self._fault_step + 1 == self._faults.oom_step
-            and len(parts[0]) > self._faults.oom_threshold
+        step = self._fault_step + 1
+        if step in self._oom_steps and (
+            self._oom_attempted != step or len(parts[0]) > self._faults.oom_threshold
         ):
+            self._oom_attempted = step
             raise OOMError("CUDA out of memory")
         self._step += 1
         self._fault_step += 1
+        self._steps_trained += 1
         noise = random.Random(f"{self._train.seed}:{self._step}")
         loss = self.loss_on(batch) + noise.uniform(-0.01, 0.01)
         start, end = self._faults.spike_start, self._faults.spike_end
@@ -93,22 +101,11 @@ class MockBackend:
 
 
 class CorruptingCheckpointStore(CheckpointStore):
-    """Corrupt the first Checkpoint saved at the fault plan's corrupt_step once it is published."""
+    """Corrupt the first Checkpoint saved at corrupt_step once it is published."""
 
-    def __init__(
-        self,
-        uri: str,
-        *,
-        faults: FaultPlan,
-        run_id: str = "",
-        config_hash: str = "",
-        keep_last: int = 3,
-        keep_best: bool = True,
-    ) -> None:
-        super().__init__(
-            uri, run_id=run_id, config_hash=config_hash, keep_last=keep_last, keep_best=keep_best
-        )
-        self._corrupt_step = faults.corrupt_step
+    def __init__(self, settings: StoreSettings, *, corrupt_step: int | None) -> None:
+        super().__init__(settings)
+        self._corrupt_step = corrupt_step
 
     def save(
         self,

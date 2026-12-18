@@ -192,15 +192,18 @@ class BatchIterator(Iterator[list[Record]]):
                 self.position = end
 
 
-def load_data(config: DataConfig, *, mock: bool = False) -> tuple[list[Record], list[Record]]:
-    """Return training and held-out records for a Run."""
+def load_data(config: DataConfig, *, synthetic: bool = False) -> tuple[list[Record], list[Record]]:
+    """Return training and held-out records for a Run.
+
+    synthetic replaces the two Hub datasets with small offline ones for the mock Backend.
+    """
     if config.jsonl_path is not None:
         records = list(JsonlAdapter(config.jsonl_path))
         Random(config.seed).shuffle(records)
     else:
         math_rows: Rows | None = None
         chat_rows: Rows | None = None
-        if mock:
+        if synthetic:
             math_rows = (
                 {"problem": f"{i}+1?", "generated_solution": str(i + 1)} for i in range(96)
             )

@@ -1,15 +1,18 @@
 """Held-out evaluation, reasoning tasks and the Evaluation Gate."""
 
+import json
 import math
 import re
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from pathlib import Path
 from random import Random
 from typing import Protocol
 
 from qwenft.backends import Backend, Batch
-from qwenft.config import GateConfig, RunConfig
-from qwenft.observability import record_metrics, traced
+from qwenft.config import DataConfig, DegradationConfig, GateConfig, RunConfig
+from qwenft.degradation import EvalRegression
+from qwenft.observability import EvalTaskSet, record_metrics, traced
 from qwenft.resilience import with_backoff
 
 
@@ -43,9 +46,24 @@ def extract_answer(response: str) -> str:
 
 @dataclass(frozen=True)
 class Task:
+    """id is "<dataset>@<revision>/<split>/<row id>"."""
+
     id: str
     question: str
     answer: str
+
+
+def task_lineage(tasks: Sequence[Task]) -> list[EvalTaskSet]:
+    """Group task ids by dataset, revision and split, in task order."""
+    subsets: dict[tuple[str, str, str], list[str]] = {}
+    for task in tasks:
+        dataset, _, rest = task.id.partition("@")
+        revision, split, row = rest.split("/", 2)
+        subsets.setdefault((dataset, revision, split), []).append(row)
+    return [
+        EvalTaskSet(dataset=dataset, revision=revision, split=split, ids=ids)
+        for (dataset, revision, split), ids in subsets.items()
+    ]
 
 
 @dataclass(frozen=True)
@@ -112,6 +130,7 @@ _GSM = "openai/gsm8k"
 _GSM_REVISION = "740312add88f781978c0658806c59bc2815b9866"
 _MATH = "HuggingFaceH4/MATH-500"
 _MATH_REVISION = "6e4ed1a2a79af7d8630a6b768ec859cb5af4d3be"
+_MOCK = "qwenft/mock@builtin/test"
 _Rows = Sequence[Mapping[str, str]]
 
 
@@ -123,13 +142,27 @@ def _test_rows(name: str, revision: str, *config: str) -> _Rows:
     return rows
 
 
-def load_task_set(*, mock: bool = False, rows: tuple[_Rows, _Rows] | None = None) -> list[Task]:
-    """Sample the two pinned test splits. Local copies must preserve row order."""
-    if mock:
-        return [Task("mock/1", "Repeat 125.", "125"), Task("mock/2", "What is 3 + 4?", "7")]
-    if rows is None:
-        rows = _test_rows(_GSM, _GSM_REVISION, "main"), _test_rows(_MATH, _MATH_REVISION)
-    gsm, maths = rows
+def _local_rows(path: Path) -> _Rows:
+    with path.open(encoding="utf-8") as lines:
+        return [json.loads(line) for line in lines if line.strip()]
+
+
+def load_task_set(config: DataConfig, *, synthetic: bool = False) -> list[Task]:
+    """Sample the two pinned test splits, from the Hub or from config.eval_tasks_dir.
+
+    Local copies must hold the pinned revisions' test rows in their original order.
+    """
+    if synthetic:
+        return [
+            Task(f"{_MOCK}/1", "Repeat 125.", "125"),
+            Task(f"{_MOCK}/2", "What is 3 + 4?", "7"),
+        ]
+    if config.eval_tasks_dir is not None:
+        local = Path(config.eval_tasks_dir)
+        gsm, maths = _local_rows(local / "gsm8k.jsonl"), _local_rows(local / "math500.jsonl")
+    else:
+        gsm = _test_rows(_GSM, _GSM_REVISION, "main")
+        maths = _test_rows(_MATH, _MATH_REVISION)
     rng = Random(3407)
     tasks = []
     for i in rng.sample(range(len(gsm)), 100):
@@ -151,11 +184,40 @@ class GateResult:
 
 
 @dataclass(frozen=True)
-class EvalGate:
+class EvaluationGate:
     thresholds: GateConfig
+    degradation: DegradationConfig = field(default_factory=DegradationConfig)
 
-    def check(self, result: EvalResult | Mapping[str, object]) -> GateResult:
+    def check(
+        self, result: EvalResult | Mapping[str, object], *, best_eval: float | None = None
+    ) -> GateResult:
+        """best_eval is the best Checkpoint's primary metric, if any Checkpoint was evaluated."""
         values = result.metrics() if isinstance(result, EvalResult) else result
+        reasons = self._limits(values)
+        if self.thresholds.fail_on_regression and best_eval is not None:
+            reasons += self._regression(values, best_eval)
+        return GateResult(not reasons, reasons)
+
+    def _regression(self, values: Mapping[str, object], best_eval: float) -> list[str]:
+        """Reuse the eval-regression Degradation Trigger and its eval_drop_rel threshold."""
+        metric = self.degradation.primary_metric
+        value = values.get(metric)
+        if (
+            not isinstance(value, float | int)
+            or isinstance(value, bool)
+            or not math.isfinite(value)
+        ):
+            return []  # Missing or invalid metrics are reported by _limits.
+        detector = EvalRegression(self.degradation, best_eval=best_eval)
+        trigger = detector.observe_eval(0, {metric: float(value)})
+        if trigger is None:
+            return []
+        drop = self.degradation.eval_drop_rel
+        return [
+            f"{metric}={value} regressed more than {drop:g} from the best Checkpoint's {best_eval}"
+        ]
+
+    def _limits(self, values: Mapping[str, object]) -> list[str]:
         reasons = []
         for name, limit, direction in (
             ("heldout_loss", self.thresholds.max_heldout_loss, "max"),
@@ -182,4 +244,4 @@ class EvalGate:
                 continue
             if (direction == "max" and value > limit) or (direction == "min" and value < limit):
                 reasons.append(f"{name}={value} violates {direction}_{name}={limit}")
-        return GateResult(not reasons, reasons)
+        return reasons

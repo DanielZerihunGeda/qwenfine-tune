@@ -1,9 +1,6 @@
 import json
 import os
-import subprocess
-import sys
 from importlib.metadata import version
-from pathlib import Path
 
 import pytest
 from typer.testing import CliRunner
@@ -144,6 +141,34 @@ def test_out_of_memory_halves_the_batch_once(tmp_path):
     assert run_json(tmp_path, "oom")["oom_fallbacks"] == [{"step": 3, "batch": 1, "grad_accum": 8}]
 
 
+def test_fatal_error_fails_the_run_and_exits_3(tmp_path):
+    # Out of memory again at half the batch is fatal.
+    result = train(
+        tmp_path,
+        "--resume",
+        "fatal",
+        "--set",
+        "faults.oom_step=3",
+        "--set",
+        "faults.oom_threshold=0",
+    )
+
+    assert result.exit_code == 3, result.output
+    assert "FAILED" in result.stderr and "out of memory" in result.stderr
+    assert run_json(tmp_path, "fatal")["status"] == "FAILED"
+    (incident,) = incidents(tmp_path, "fatal")
+    assert incident["severity"] == "critical"
+
+
+def test_error_before_a_run_exists_exits_1(tmp_path):
+    # Without the cloud extra, an S3 Checkpoint store cannot be opened.
+    result = train(tmp_path, "--resume", "early", "--set", "checkpoint.uri=s3://bucket/ckpt")
+
+    assert result.exit_code == 1, result.output
+    assert "s3fs" in result.stderr
+    assert not (tmp_path / "runs" / "early" / "run.json").exists()
+
+
 def test_corrupt_latest_checkpoint_falls_back_to_the_previous_one(tmp_path):
     result = train(
         tmp_path,
@@ -178,32 +203,12 @@ def test_invalid_config_exits_with_code_2_before_any_work(tmp_path, args):
     assert not (tmp_path / "runs").exists()
 
 
-INTERRUPTING_GH = """#!/bin/sh
-# Interrupt the Run (like Ctrl-C or a lost Colab runtime) at its first Incident.
-if [ ! -e "$FAKE_GH_LOG.interrupted" ]; then
-    touch "$FAKE_GH_LOG.interrupted"
-    kill -INT "$PPID"
-fi
-echo "$@" >> "$FAKE_GH_LOG"
-"""
-
-
 def test_interrupted_run_resumes_from_its_latest_checkpoint(tmp_path):
-    (tmp_path / "bin" / "gh").write_text(INTERRUPTING_GH)
-    args = [
-        "--resume",
-        "interrupted",
-        "--set",
-        "train.max_steps=5000",
-        "--set",
-        "faults.nan_step=7",
-        "--set",
-        "observability.github_issues=true",
-    ]
-    command = [str(Path(sys.executable).with_name("qwenft")), *train_args(tmp_path, *args)]
-    first = subprocess.run(command, capture_output=True, text=True, timeout=120, check=False)
+    # The fault plan interrupts the Run like Ctrl-C or a lost Colab runtime after 13 steps.
+    args = ["--resume", "interrupted", "--set", "faults.interrupt_after_steps=13"]
+    first = train(tmp_path, *args)
 
-    assert first.returncode == 1, (first.returncode, first.stdout, first.stderr)
+    assert first.exit_code == 1, first.output
     assert "--resume interrupted" in first.stderr
     assert run_json(tmp_path, "interrupted")["status"] == "INTERRUPTED"
 
@@ -212,7 +217,7 @@ def test_interrupted_run_resumes_from_its_latest_checkpoint(tmp_path):
     assert result.exit_code == 0, result.output
     data = run_json(tmp_path, "interrupted")
     assert data["status"] == "SUCCEEDED"
-    assert data["resumed_from_step"] >= 5
+    assert data["resumed_from_step"] == 10
 
 
 def test_secrets_never_appear_in_any_output(tmp_path, monkeypatch):
@@ -342,6 +347,8 @@ def test_eval_reports_the_run_metrics_and_gate(tmp_path):
     report = json.loads(result.stdout)
     assert report["metrics"] == pytest.approx(run_json(tmp_path, "ok")["final_eval"])
     assert report["gate"] == {"passed": True, "reasons": []}
+    assert report["tasks"] == run_json(tmp_path, "ok")["eval_tasks"]
+    assert report["tasks"][0]["ids"]
 
 
 def test_eval_exits_3_when_the_gate_fails(tmp_path):

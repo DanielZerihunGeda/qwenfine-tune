@@ -33,7 +33,7 @@ def test_manifest_round_trip_links_run_inputs_and_trace_to_completion(tmp_path, 
             assert data["ended_at"] is None
     finally:
         obs.shutdown()
-    manifest.finish("FAILED")
+    manifest.finish(obs.RunStatus.FAILED)
     manifest.write(run_dir)
     result = obs.RunManifest.read(run_dir)
     assert result == manifest
@@ -45,11 +45,13 @@ def test_redacts_manifest_without_git_or_optional_dependencies(tmp_path, monkeyp
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("GH_TOKEN", 'plain"token')
     cfg = load_config("qwen3-14b")
-    manifest = obs.RunManifest.create(cfg, 'plain"token', {"train": "hf_secret"})
-    manifest.details = {"GH_TOKEN": "private"}
+    manifest = obs.RunManifest.create(
+        cfg, 'plain"token', {"train": "hf_secret0123456789abcdefghij"}
+    )
+    manifest.export = {"GH_TOKEN": "private"}
     manifest.write(tmp_path)
     result = obs.RunManifest.read(tmp_path)
     assert result.git_sha is None and result.git_dirty is None
     assert result.run_id == "[REDACTED]"
     assert result.dataset_fingerprints == {"train": "[REDACTED]"}
-    assert result.details == {"GH_TOKEN": "[REDACTED]"}
+    assert result.export == {"GH_TOKEN": "[REDACTED]"}

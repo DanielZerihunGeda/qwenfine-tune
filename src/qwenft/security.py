@@ -23,7 +23,11 @@ _SECRET_NAMES = (
     "HUGGING_FACE_HUB_TOKEN",
 )
 _MASK = "[REDACTED]"
-_TOKEN = re.compile(r"(?:hf_|gh[pousr]_|github_pat_)[\w-]+|(?i:bearer)\s+[\w.~+/=-]+")
+# Whole words shaped like real HF and GitHub tokens, so names such as model.hf_id survive.
+_TOKEN = re.compile(
+    r"\b(?:hf_[A-Za-z0-9]{20,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_\w{20,})\b"
+    r"|(?i:bearer)\s+[\w.~+/=-]+"
+)
 
 
 def redact(text: str) -> str:

@@ -1,10 +1,20 @@
+import json
+
 import pytest
 
 from qwenft import observability as obs
 from qwenft.backends import MockBackend
 from qwenft.config import GateConfig, load_config
 from qwenft.data import load_data
-from qwenft.evaluation import EvalGate, EvalResult, Task, evaluate, extract_answer, load_task_set
+from qwenft.evaluation import (
+    EvalResult,
+    EvaluationGate,
+    Task,
+    evaluate,
+    extract_answer,
+    load_task_set,
+    task_lineage,
+)
 
 
 @pytest.mark.parametrize(
@@ -40,7 +50,7 @@ def test_explicit_final_answer_beats_incidental_numbers(response, answer):
 
 def test_evaluate_combines_heldout_perplexity_and_exact_match():
     config = load_config("qwen3-14b")
-    _, heldout = load_data(config.data, mock=True)
+    _, heldout = load_data(config.data, synthetic=True)
     # MockBackend echoes each question after a thinking block.
     tasks = [
         Task("a", r"\boxed{\frac{1}{3}}", r"\frac{1}{3}"),
@@ -58,7 +68,7 @@ def test_evaluate_combines_heldout_perplexity_and_exact_match():
 @pytest.mark.parametrize("empty", ["heldout", "tasks"])
 def test_eval_needs_both_datasets(empty):
     cfg = load_config("qwen3-14b")
-    _, heldout = load_data(cfg.data, mock=True)
+    _, heldout = load_data(cfg.data, synthetic=True)
     with pytest.raises(ValueError, match="non-empty"):
         evaluate(
             MockBackend(),
@@ -87,7 +97,7 @@ def test_judge_can_score_chat_on_the_same_heldout_data():
 def test_eval_emits_span_and_metrics_without_prompts(monkeypatch):
     monkeypatch.delenv("OTEL_EXPORTER_OTLP_ENDPOINT", raising=False)
     cfg = load_config("qwen3-14b", ["observability.exporter=memory"])
-    _, heldout = load_data(cfg.data, mock=True)
+    _, heldout = load_data(cfg.data, synthetic=True)
     obs.setup_telemetry(cfg)
     try:
         with obs.traced("train.run"):
@@ -106,13 +116,22 @@ def test_eval_emits_span_and_metrics_without_prompts(monkeypatch):
     )
 
 
-def test_pinned_test_subset_has_reproducible_ids_and_intact_math_answers():
+def write_jsonl(path, rows):
+    path.write_text("".join(json.dumps(row) + "\n" for row in rows))
+
+
+def test_pinned_test_subset_has_reproducible_ids_and_intact_math_answers(tmp_path):
     gsm = [{"question": f"Q{i}", "answer": "13 apples #### 1,003"} for i in range(1319)]
     maths = [
         {"unique_id": f"geometry/{i}.json", "problem": f"P{i}", "answer": r"\frac{2}{3}"}
         for i in range(500)
     ]
-    tasks = load_task_set(rows=(gsm, maths))
+    write_jsonl(tmp_path / "gsm8k.jsonl", gsm)
+    write_jsonl(tmp_path / "math500.jsonl", maths)
+    cfg = load_config("qwen3-14b", {"data.eval_tasks_dir": str(tmp_path)})
+
+    tasks = load_task_set(cfg.data)
+
     assert len(tasks) == len({task.id for task in tasks}) == 200
     assert sum(t.id.startswith("openai/gsm8k@") for t in tasks) == 100
     assert tasks[0] == Task(
@@ -123,19 +142,28 @@ def test_pinned_test_subset_has_reproducible_ids_and_intact_math_answers():
         "P202",
         r"\frac{2}{3}",
     )
-    assert load_task_set(rows=(gsm, maths)) == tasks
+    assert load_task_set(cfg.data) == tasks
+    gsm_set, math_set = [subset.model_dump() for subset in task_lineage(tasks)]
+    assert {k: gsm_set[k] for k in ("dataset", "revision", "split")} == {
+        "dataset": "openai/gsm8k",
+        "revision": "740312add88f781978c0658806c59bc2815b9866",
+        "split": "test",
+    }
+    assert gsm_set["ids"][0] == "116" and len(gsm_set["ids"]) == 100
+    assert math_set["dataset"] == "HuggingFaceH4/MATH-500"
+    assert math_set["ids"][0] == "geometry/202.json" and len(math_set["ids"]) == 100
 
 
 def test_offline_mock_tasks_have_distinct_lineage_and_mixed_results():
-    tasks = load_task_set(mock=True)
-    assert all(task.id.startswith("mock/") for task in tasks)
+    tasks = load_task_set(load_config("qwen3-14b").data, synthetic=True)
+    assert all(task.id.startswith("qwenft/mock@builtin/test/") for task in tasks)
     cfg = load_config("qwen3-14b")
-    _, heldout = load_data(cfg.data, mock=True)
+    _, heldout = load_data(cfg.data, synthetic=True)
     assert evaluate(MockBackend(), cfg, heldout, tasks).exact_match == 0.5
 
 
 def test_gate_allows_equality_and_reports_all_violations():
-    gate = EvalGate(
+    gate = EvaluationGate(
         GateConfig(max_heldout_loss=2.0, max_perplexity=8, min_exact_match=0.5, min_judge_score=3)
     )
     passed = gate.check(EvalResult(2, 8, 0.5, 3))
@@ -150,13 +178,13 @@ def test_gate_allows_equality_and_reports_all_violations():
 @pytest.mark.parametrize("metric", ["heldout_loss", "perplexity", "exact_match", "judge_score"])
 def test_gate_fails_closed_on_missing_required_metrics(metric):
     metrics = EvalResult(1, 2.72, 0.7, 0.9).metrics()
-    assert EvalGate(GateConfig()).check(metrics).passed
+    assert EvaluationGate(GateConfig()).check(metrics).passed
     del metrics[metric]
-    gate = EvalGate(GateConfig(min_judge_score=0.5))
+    gate = EvaluationGate(GateConfig(min_judge_score=0.5))
     decision = gate.check(metrics)
     assert not decision.passed
     assert metric in decision.reasons[0]
-    assert EvalGate(GateConfig()).check(metrics).passed == (metric == "judge_score")
+    assert EvaluationGate(GateConfig()).check(metrics).passed == (metric == "judge_score")
 
 
 @pytest.mark.parametrize(
@@ -177,6 +205,36 @@ def test_gate_fails_closed_on_missing_required_metrics(metric):
 def test_gate_blocks_invalid_metrics_even_with_default_thresholds(metric, bad_value):
     metrics = EvalResult(1, 2.72, 0.7).metrics()
     metrics[metric] = bad_value
-    decision = EvalGate(GateConfig()).check(metrics)
+    decision = EvaluationGate(GateConfig()).check(metrics)
     assert not decision.passed
     assert metric in decision.reasons[0]
+
+
+@pytest.mark.parametrize(
+    ("primary", "best", "final", "passed"),
+    [
+        ("heldout_loss", 1.0, 1.05, True),  # Exactly the 5% eval_drop_rel limit.
+        ("heldout_loss", 1.0, 1.06, False),
+        ("heldout_loss", 1.0, 0.9, True),
+        ("heldout_loss", None, 9.0, True),  # No Checkpoint was evaluated before.
+        ("exact_match", 0.8, 0.76, True),
+        ("exact_match", 0.8, 0.75, False),
+    ],
+)
+def test_default_gate_fails_when_the_final_eval_regresses_from_the_best_checkpoint(
+    primary, best, final, passed
+):
+    cfg = load_config("qwen3-14b", {"degradation.primary_metric": primary})
+    metrics = EvalResult(1.0, 2.72, 0.8).metrics() | {primary: final}
+    decision = EvaluationGate(cfg.gate, cfg.degradation).check(metrics, best_eval=best)
+    assert decision.passed is passed
+    if not passed:
+        assert primary in decision.reasons[0] and "best Checkpoint" in decision.reasons[0]
+
+
+def test_gate_regression_check_can_be_turned_off():
+    cfg = load_config("qwen3-14b", {"gate.fail_on_regression": False})
+    decision = EvaluationGate(cfg.gate, cfg.degradation).check(
+        EvalResult(2.0, 7.39, 0.5), best_eval=1.0
+    )
+    assert decision.passed

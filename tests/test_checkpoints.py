@@ -7,7 +7,7 @@ import fsspec
 import pytest
 from fsspec.implementations.memory import MemoryFileSystem
 
-from qwenft.checkpoints import CheckpointCorruptError, CheckpointStore
+from qwenft.checkpoints import CheckpointCorruptError, CheckpointStore, StoreSettings
 
 
 @pytest.fixture(params=["file", "memory"])
@@ -26,7 +26,7 @@ def adapter(tmp_path):
 
 
 def test_checkpoint_survives_reopening_store(uri, adapter, tmp_path):
-    store = CheckpointStore(uri, run_id="run1", config_hash="config")
+    store = CheckpointStore(StoreSettings(uri, run_id="run1", config_hash="config"))
     state = {"batch_position": 8, "lr": 0.0001}
     saved = store.save(4, adapter, {"loss": 0.4}, state=state)
     with fsspec.open(f"{saved.uri}/manifest.json") as stream:
@@ -39,7 +39,7 @@ def test_checkpoint_survives_reopening_store(uri, adapter, tmp_path):
     assert manifest["files"] == {
         "nested/weights": "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
     }
-    store = CheckpointStore(uri, run_id="run1", config_hash="config")
+    store = CheckpointStore(StoreSettings(uri, run_id="run1", config_hash="config"))
     latest = store.latest_good()
     assert latest == saved
     assert latest.state == state
@@ -50,7 +50,7 @@ def test_checkpoint_survives_reopening_store(uri, adapter, tmp_path):
 
 
 def test_modified_weights_force_fallback_without_restoring_bad_data(uri, adapter, tmp_path):
-    store = CheckpointStore(uri)
+    store = CheckpointStore(StoreSettings(uri))
     previous = store.save(9, adapter, {})
     bad = store.save(10, adapter, {})
     with fsspec.open(f"{bad.uri}/nested/weights", "wb") as stream:
@@ -69,7 +69,7 @@ def test_modified_weights_force_fallback_without_restoring_bad_data(uri, adapter
     "mutation", ["add", "remove", "remove_manifest", "manifest_directory", "bad_json", "alter_step"]
 )
 def test_integrity_covers_entire_file_set_and_manifest(uri, adapter, mutation):
-    store = CheckpointStore(uri)
+    store = CheckpointStore(StoreSettings(uri))
     saved = store.save(3, adapter, {})
     fs, prefix = fsspec.core.url_to_fs(saved.uri)
     manifest = f"{prefix}/manifest.json"
@@ -94,7 +94,7 @@ def test_integrity_covers_entire_file_set_and_manifest(uri, adapter, mutation):
 
 
 def test_unsafe_manifest_never_writes_outside_restore_directory(adapter, tmp_path):
-    store = CheckpointStore(f"memory://{uuid4().hex}")
+    store = CheckpointStore(StoreSettings(f"memory://{uuid4().hex}"))
     saved = store.save(2, adapter, {})
     fs, prefix = fsspec.core.url_to_fs(saved.uri)
     content = json.loads(fs.cat_file(f"{prefix}/manifest.json"))
@@ -110,7 +110,7 @@ def test_unsafe_manifest_never_writes_outside_restore_directory(adapter, tmp_pat
 
 
 def test_partial_publication_invisible_even_when_replacing_same_step(uri, adapter):
-    store = CheckpointStore(uri)
+    store = CheckpointStore(StoreSettings(uri))
     assert store.latest_good() is None
     original = store.save(8, adapter, {}, state={"lr": 0.01})
     (adapter / "manifest.json").write_text("reserved")
@@ -130,9 +130,9 @@ def test_partial_publication_invisible_even_when_replacing_same_step(uri, adapte
 def test_stores_scope_resume_and_retention_to_same_run_and_config(
     uri, adapter, run_id, config_hash
 ):
-    store = CheckpointStore(uri, run_id="one", config_hash="v1")
+    store = CheckpointStore(StoreSettings(uri, run_id="one", config_hash="v1"))
     saved = store.save(8, adapter, {})
-    other = CheckpointStore(uri, run_id=run_id, config_hash=config_hash)
+    other = CheckpointStore(StoreSettings(uri, run_id=run_id, config_hash=config_hash))
     assert other.latest_good() is None
     with pytest.raises(CheckpointCorruptError):
         other.verify(saved)
@@ -142,7 +142,7 @@ def test_stores_scope_resume_and_retention_to_same_run_and_config(
 
 @pytest.mark.parametrize("keep_last,keep_best", [(3, True), (1, False)])
 def test_retention_keeps_last_n_plus_current_eval_best(uri, adapter, keep_last, keep_best):
-    store = CheckpointStore(uri, keep_last=keep_last, keep_best=keep_best)
+    store = CheckpointStore(StoreSettings(uri, keep_last=keep_last, keep_best=keep_best))
     assert store.best() is None
     saved = [
         store.save(step, adapter, {"loss": loss}, is_best_candidate=step in (1, 2))
@@ -167,7 +167,7 @@ def test_save_recovers_from_interrupted_object_upload(adapter):
             return super().pipe_file(path, value, **options)
 
     fsspec.register_implementation("interrupted", InterruptedStorage)
-    store = CheckpointStore(f"interrupted://{uuid4().hex}")
+    store = CheckpointStore(StoreSettings(f"interrupted://{uuid4().hex}"))
     saved = store.save(3, adapter, {})
     assert store.latest_good() == saved
 
@@ -176,14 +176,14 @@ def test_save_refuses_symlink_outside_adapter(uri, adapter, tmp_path):
     secret = tmp_path / "private"
     secret.write_bytes(b"do not upload")
     (adapter / "link").symlink_to(secret)
-    store = CheckpointStore(uri)
+    store = CheckpointStore(StoreSettings(uri))
     with pytest.raises(ValueError, match="symlink"):
         store.save(7, adapter, {})
     assert store.latest_good() is None
 
 
 def test_verify_rejects_replaced_files_linked_outside_checkpoint(adapter, tmp_path):
-    store = CheckpointStore(str(tmp_path / "store"))
+    store = CheckpointStore(StoreSettings(str(tmp_path / "store")))
     ckpt = store.save(8, adapter, {})
     _, prefix = fsspec.core.url_to_fs(ckpt.uri)
     weights = Path(prefix) / "nested/weights"
@@ -209,7 +209,7 @@ def test_truncated_publication_cannot_prune_previous_checkpoint(adapter, target)
             return super().pipe_file(path, value, **options)
 
     fsspec.register_implementation("truncating", TruncatingStorage, clobber=True)
-    store = CheckpointStore(f"truncating://{uuid4().hex}", keep_last=1)
+    store = CheckpointStore(StoreSettings(f"truncating://{uuid4().hex}", keep_last=1))
     previous = store.save(3, adapter, {})
     TruncatingStorage.truncate = True
     with pytest.raises(CheckpointCorruptError):
@@ -232,7 +232,7 @@ def test_adapter_larger_than_memory_transfer_limit(adapter, tmp_path):
             return super().cat_file(path, **options)
 
     fsspec.register_implementation("bounded", BoundedStorage)
-    store = CheckpointStore(f"bounded://{uuid4().hex}")
+    store = CheckpointStore(StoreSettings(f"bounded://{uuid4().hex}"))
     payload = b"x" * (2**20 + 3)
     (adapter / "nested/weights").write_bytes(payload)
     saved = store.save(3, adapter, {})

@@ -31,13 +31,18 @@ def test_known_environment_values_are_redacted(monkeypatch, name):
     assert redact("input a+secret[42]") == "input [REDACTED]"
 
 
+HF_TOKEN = "hf_AbCdEfGhIjKlMnOpQrStUvWxYz0123456789"
+GH_TOKEN = "ghp_AbCdEfGhIjKlMnOpQrStUvWxYz0123456789"
+
+
 @pytest.mark.parametrize(
     "token",
     [
-        "hf_fake_123",
-        "ghp_fake123",
-        "gho_fake123",
-        "github_pat_fake_123",
+        HF_TOKEN,
+        "hf_abcdefghijklmnopqrst",
+        GH_TOKEN,
+        "gho_AbCdEfGhIjKlMnOpQrStUvWxYz0123456789",
+        "github_pat_11ABCDEFG0123456789_abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123",
         "Bearer private.a/b+c==",
         "bearer private",
     ],
@@ -46,8 +51,24 @@ def test_token_patterns_are_removed_without_environment_values(token):
     assert redact(f"token={token}, ok") == "token=[REDACTED], ok"
 
 
+@pytest.mark.parametrize(
+    "text",
+    [
+        "model.hf_id",
+        "hf_id: unsloth/Qwen3-14B",
+        "hf_hub_download",
+        "hf_abcdefghijklmnopqrs",  # Too short to be a token.
+        "my_hf_AbCdEfGhIjKlMnOpQrStUvWxYz0123456789",  # Part of a longer word.
+        "ghp_short",
+        "github_pat_short",
+    ],
+)
+def test_ordinary_words_that_resemble_token_prefixes_are_kept(text):
+    assert redact(text) == text
+
+
 def test_mapping_sanitises_nested_values_without_mutating_run_data():
-    original = {"details": [{"HF_TOKEN": "secret", "step": 2}], "tags": ("hf_fake", "clean")}
+    original = {"details": [{"HF_TOKEN": "secret", "step": 2}], "tags": (HF_TOKEN, "clean")}
     assert redact_mapping(original) == {
         "details": [{"HF_TOKEN": "[REDACTED]", "step": 2}],
         "tags": ("[REDACTED]", "clean"),
@@ -66,12 +87,12 @@ def test_log_filter_covers_formatted_arguments_exceptions_and_extra_fields(monke
     try:
         raise RuntimeError("hidden")
     except RuntimeError:
-        logger.exception("failed %s", "gho_private", extra={"details": {"error": "hidden"}})
+        logger.exception("failed %s", GH_TOKEN, extra={"details": {"error": "hidden"}})
     message = output.getvalue()
     assert "failed [REDACTED]" in message
     assert "RuntimeError: [REDACTED]" in message
     assert "hidden" not in message
-    assert "private" not in message
+    assert GH_TOKEN not in message
 
 
 def test_secret_lookup_prefers_environment_and_never_logs_value(monkeypatch, caplog):
@@ -105,7 +126,7 @@ def test_missing_secret_is_optional(monkeypatch, colab):
 
 
 def test_structured_logs_handle_integer_keys_and_redact_field_names():
-    record = logging.makeLogRecord({"msg": "ok", "ghp_fake": {12: "hf_fake"}})
+    record = logging.makeLogRecord({"msg": "ok", GH_TOKEN: {12: HF_TOKEN}})
     RedactingFilter().filter(record)
-    assert "ghp_fake" not in vars(record)
+    assert GH_TOKEN not in vars(record)
     assert vars(record)["[REDACTED]"] == {12: "[REDACTED]"}

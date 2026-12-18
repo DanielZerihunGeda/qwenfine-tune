@@ -12,6 +12,7 @@ from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
+    NonNegativeFloat,
     NonNegativeInt,
     PositiveFloat,
     PositiveInt,
@@ -68,6 +69,8 @@ class DataConfig(_Config):
     chat_ratio: float = Field(default=0.25, ge=0, lt=1)
     heldout_fraction: float = Field(default=0.05, gt=0, lt=1)
     jsonl_path: Name | None = None
+    # Offline copies of the pinned evaluation splits (gsm8k.jsonl, math500.jsonl), in row order.
+    eval_tasks_dir: Name | None = None
     sample_seed: NonNegativeInt = 2407
     seed: NonNegativeInt = 3407
 
@@ -123,6 +126,14 @@ class DegradationConfig(_Config):
 
 
 class GateConfig(_Config):
+    """The final Evaluation Gate.
+
+    By default it fails when the final eval's degradation.primary_metric is worse than the
+    best Checkpoint's by more than degradation.eval_drop_rel. The absolute limits are
+    optional.
+    """
+
+    fail_on_regression: bool = True
     max_heldout_loss: PositiveFloat | None = None
     max_perplexity: PositiveFloat | None = None
     min_exact_match: Probability | None = None
@@ -130,15 +141,23 @@ class GateConfig(_Config):
 
 
 class FaultPlan(_Config):
-    """Optional one-based step numbers for the mock Backend. Spike end is exclusive."""
+    """Optional one-based step numbers for the mock Backend. Spike end is exclusive.
+
+    Each oom_step runs out of memory on its first attempt, and on a retry while the
+    microbatch still exceeds oom_threshold rows.
+
+    interrupt_after_steps raises KeyboardInterrupt, like Ctrl-C or a lost runtime, once the
+    Backend has trained that many steps. A resumed Run has a new Backend that counts again.
+    """
 
     nan_step: PositiveInt | None = None
     spike_start: PositiveInt | None = None
     spike_end: PositiveInt | None = None
     grad_norm_step: PositiveInt | None = None
-    oom_step: PositiveInt | None = None
+    oom_step: PositiveInt | list[PositiveInt] | None = None
     oom_threshold: NonNegativeInt = 1
     corrupt_step: PositiveInt | None = None
+    interrupt_after_steps: PositiveInt | None = None
 
 
 class CheckpointConfig(_Config):
@@ -172,6 +191,18 @@ class ObservabilityConfig(_Config):
     webhook_env: str | None = Field(default=None, pattern=r"^[A-Za-z_][A-Za-z0-9_]*$")
 
 
+class RetryConfig(_Config):
+    """Backoff for network and IO calls such as Hub pushes and GitHub Incident issues.
+
+    Delays grow exponentially from base_seconds, with up to a second of jitter, and never
+    exceed cap_seconds. Only errors classified as retryable are retried.
+    """
+
+    attempts: PositiveInt = 6
+    base_seconds: NonNegativeFloat = 2.0
+    cap_seconds: NonNegativeFloat = 300.0
+
+
 class RunConfig(_Config):
     model: ModelConfig
     data: DataConfig = DataConfig()
@@ -183,6 +214,7 @@ class RunConfig(_Config):
     inference: InferenceConfig = InferenceConfig()
     export: ExportConfig = ExportConfig()
     observability: ObservabilityConfig = ObservabilityConfig()
+    retry: RetryConfig = RetryConfig()
 
     def config_hash(self) -> str:
         canonical = json.dumps(self.model_dump(mode="json"), sort_keys=True, separators=(",", ":"))

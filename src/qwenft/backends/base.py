@@ -2,6 +2,7 @@
 
 from collections.abc import Sequence
 from dataclasses import dataclass
+from enum import StrEnum
 from pathlib import Path
 from typing import Literal, Protocol
 
@@ -10,6 +11,17 @@ from qwenft.config import LoraConfig, ModelConfig, SamplingConfig
 Messages = list[dict[str, str]]
 Batch = Sequence[dict[str, Messages]]
 ExportKind = Literal["lora", "merged_16bit", "gguf"]
+
+
+class BackendName(StrEnum):
+    """mock runs on CPU with synthetic data and the fault plan; unsloth needs a GPU."""
+
+    mock = "mock"
+    unsloth = "unsloth"
+
+    @property
+    def synthetic_data(self) -> bool:
+        return self is BackendName.mock
 
 
 @dataclass(frozen=True)

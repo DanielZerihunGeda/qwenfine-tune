@@ -3,12 +3,10 @@
 import logging
 import re
 from collections import deque
-from collections.abc import Callable, Sequence
+from collections.abc import Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from enum import StrEnum
-from functools import partial
 from math import isfinite
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -19,20 +17,31 @@ from pydantic import JsonValue
 
 from qwenft.backends import (
     Backend,
-    Batch,
-    CorruptingCheckpointStore,
+    BackendName,
     StepResult,
+    checkpoint_store,
     get_backend,
 )
 from qwenft.checkpoints import Checkpoint, CheckpointStore
 from qwenft.config import ConfigError, RunConfig
 from qwenft.data import BatchIterator, Record, fingerprint, load_data
 from qwenft.degradation import DegradationMonitor, Trigger
-from qwenft.evaluation import EvalGate, EvalResult, Task, evaluate, load_task_set
+from qwenft.evaluation import (
+    EvalResult,
+    EvaluationGate,
+    Task,
+    evaluate,
+    load_task_set,
+    task_lineage,
+)
+from qwenft.files import write_text_atomic
 from qwenft.incidents import Incident, IncidentReporter
 from qwenft.observability import (
+    GateDecision,
+    OOMFallback,
+    RollbackRecord,
     RunManifest,
-    Tracker,
+    RunStatus,
     current_trace_id,
     make_tracker,
     record_metrics,
@@ -46,21 +55,13 @@ _log = logging.getLogger(__name__)
 
 CONFIG_FILE = "config.json"
 
-Evaluator = Callable[[Backend, RunConfig, Batch, Sequence[Task]], EvalResult]
 
+class RunFailedError(Exception):
+    """An error stopped a started Run, which is now marked FAILED with a critical Incident."""
 
-class RunStatus(StrEnum):
-    """DEGRADED: training finished but the final Evaluation Gate failed."""
-
-    RUNNING = "RUNNING"
-    SUCCEEDED = "SUCCEEDED"
-    DEGRADED = "DEGRADED"
-    FAILED = "FAILED"
-    INTERRUPTED = "INTERRUPTED"
-
-
-# Re-running a Run in one of these states is a no-op.
-_FINISHED = {RunStatus.SUCCEEDED, RunStatus.DEGRADED, RunStatus.FAILED}
+    def __init__(self, run_id: str, cause: Exception) -> None:
+        super().__init__(f"Run {run_id} FAILED: {type(cause).__name__}: {cause}")
+        self.run_id = run_id
 
 
 @dataclass(frozen=True)
@@ -70,9 +71,10 @@ class RunData:
     tasks: Sequence[Task]
 
     @classmethod
-    def load(cls, cfg: RunConfig, *, mock: bool = False) -> "RunData":
-        train, heldout = load_data(cfg.data, mock=mock)
-        return cls(train, heldout, load_task_set(mock=mock))
+    def load(cls, cfg: RunConfig, backend: BackendName) -> "RunData":
+        synthetic = backend.synthetic_data
+        train, heldout = load_data(cfg.data, synthetic=synthetic)
+        return cls(train, heldout, load_task_set(cfg.data, synthetic=synthetic))
 
     def fingerprints(self) -> dict[str, str]:
         return {"train": fingerprint(self.train), "heldout": fingerprint(self.heldout)}
@@ -88,8 +90,9 @@ class TrainResult:
 class Trainer:
     """Run one Run to its final status on an already constructed Backend.
 
-    run.json holds the Run-level policy state (Rollbacks, skipped data windows) so that
-    it survives an interruption. Each Checkpoint holds the data position and best eval.
+    run.json holds the Run-level policy state (Rollbacks, out-of-memory fallbacks, skipped
+    data windows) so that it survives an interruption. Each Checkpoint holds the data
+    position and best eval.
     """
 
     def __init__(
@@ -101,9 +104,6 @@ class Trainer:
         *,
         run_id: str,
         runs_dir: Path = Path("runs"),
-        reporter: IncidentReporter | None = None,
-        tracker: Tracker | None = None,
-        evaluator: Evaluator = evaluate,
     ) -> None:
         self.cfg = cfg
         self.backend = backend
@@ -111,27 +111,31 @@ class Trainer:
         self.store = store
         self.run_id = run_id
         self.run_dir = runs_dir / run_id
-        self.reporter = reporter or IncidentReporter.from_config(cfg, runs_dir)
-        self.tracker = tracker or make_tracker(cfg, run_id)
-        self.evaluator = evaluator
+        self.reporter = IncidentReporter.from_config(cfg, runs_dir)
+        self.tracker = make_tracker(cfg, run_id)
         self.monitor = DegradationMonitor(cfg.degradation)
         train = cfg.train
         self._step = 0
         self._batch = train.batch
         self._grad_accum = train.grad_accum
-        self._history: list[dict[str, object]] = []
-        self._oom_fallbacks: list[dict[str, int]] = []
-        self._skipped: list[tuple[int, int]] = []
         self._incidents = 0
-        self._window: deque[dict[str, object]] = deque(
+        self._metrics_window: deque[dict[str, object]] = deque(
             maxlen=cfg.degradation.spike_window + cfg.degradation.spike_patience
         )
         self._batches = BatchIterator(data.train, train.batch * train.grad_accum)
         self._deliveries: ThreadPoolExecutor | None = None
 
     @property
+    def _rollback_history(self) -> list[RollbackRecord]:
+        return self.manifest.rollback_history
+
+    def _lr_after(self, rollbacks: int) -> float:
+        """Each Rollback halves the learning rate."""
+        return self.cfg.train.lr * 0.5**rollbacks
+
+    @property
     def _lr(self) -> float:
-        return self.cfg.train.lr * 0.5 ** len(self._history)
+        return self._lr_after(len(self._rollback_history))
 
     def run(self) -> RunStatus:
         setup_telemetry(self.cfg, self.run_id)
@@ -151,11 +155,12 @@ class Trainer:
 
     def _run(self) -> RunStatus:
         previous = self._previous_manifest()
-        if previous is not None and previous.status in _FINISHED:
+        if previous is not None and previous.status.finished:
             _log.info("Run %s already finished with status %s", self.run_id, previous.status)
-            return RunStatus(previous.status)
+            return previous.status
         if previous is None:
             self.manifest = RunManifest.create(self.cfg, self.run_id, self.data.fingerprints())
+            self.manifest.eval_tasks = task_lineage(self.data.tasks)
             self._write_config()
         else:
             self._continue(previous)
@@ -169,21 +174,17 @@ class Trainer:
                 self._finish(RunStatus.FAILED)
             except Exception:
                 _log.exception("Could not record the failure of Run %s", self.run_id)
-            raise
+            raise RunFailedError(self.run_id, exc) from exc
         except BaseException:
             self._finish(RunStatus.INTERRUPTED)
             raise
 
     def _write_config(self) -> None:
-        """Record the Run config so that later commands can rebuild the Run.
+        """Record the Run config beside run.json so that later commands can rebuild the Run.
 
-        Kept apart from run.json, whose token redaction would rewrite field names such as
-        hf_id. Secrets never live in the config, and run.json's config_hash verifies it.
+        Secrets never live in the config, and run.json's config_hash verifies it.
         """
-        self.run_dir.mkdir(parents=True, exist_ok=True)
-        pending = self.run_dir / "config.json.tmp"
-        pending.write_text(self.cfg.model_dump_json(indent=2) + "\n", encoding="utf-8")
-        pending.replace(self.run_dir / CONFIG_FILE)
+        write_text_atomic(self.run_dir / CONFIG_FILE, self.cfg.model_dump_json(indent=2) + "\n")
 
     def _previous_manifest(self) -> RunManifest | None:
         if not (self.run_dir / "run.json").exists():
@@ -204,7 +205,7 @@ class Trainer:
             self._checkpoint({})
         else:
             self._resume(ckpt)
-            for start, end in self._skipped:
+            for start, end in self.manifest.skipped_windows:
                 self._batches.skip_window(start, end)
         result: EvalResult | None = None
         max_steps = self.cfg.train.max_steps
@@ -226,21 +227,23 @@ class Trainer:
                 )
         if result is None:  # Resumed from the final Checkpoint.
             result = self._evaluate()
-        gate = EvalGate(self.cfg.gate).check(result)
-        setattr(self.manifest, "final_eval", result.metrics())  # noqa: B010
-        setattr(self.manifest, "gate", {"passed": gate.passed, "reasons": gate.reasons})  # noqa: B010
-        return self._finish(RunStatus.SUCCEEDED if gate.passed else RunStatus.DEGRADED)
+        best = self.monitor.best_eval
+        gate = EvaluationGate(self.cfg.gate, self.cfg.degradation).check(result, best_eval=best)
+        self.manifest.final_eval = result.metrics()
+        self.manifest.best_eval = best
+        self.manifest.gate = GateDecision(passed=gate.passed, reasons=gate.reasons)
+        if gate.passed:
+            return self._finish(RunStatus.SUCCEEDED)
+        reasons = "; ".join(gate.reasons)
+        self._file_incident("warn", None, None, f"Final Evaluation Gate failed: {reasons}")
+        return self._finish(RunStatus.DEGRADED)
 
     def _continue(self, previous: RunManifest) -> None:
         """Take over an unfinished Run's manifest and its recorded policy state."""
         self.manifest = previous
-        extra = previous.model_extra or {}
-        self._history = list(extra.get("rollback_history", []))
-        self._oom_fallbacks = list(extra.get("oom_fallbacks", []))
-        if self._oom_fallbacks:
-            last = self._oom_fallbacks[-1]
-            self._batch, self._grad_accum = last["batch"], last["grad_accum"]
-        self._skipped = [(int(start), int(end)) for start, end in extra.get("skipped_windows", [])]
+        if previous.oom_fallbacks:
+            last = previous.oom_fallbacks[-1]
+            self._batch, self._grad_accum = last.batch, last.grad_accum
         previous.status = RunStatus.RUNNING
         previous.ended_at = None
         previous.trace_id = current_trace_id()
@@ -252,7 +255,7 @@ class Trainer:
         self.monitor = DegradationMonitor(
             self.cfg.degradation, best_eval=best if isinstance(best, float) else None
         )
-        setattr(self.manifest, "resumed_from_step", ckpt.step)  # noqa: B010
+        self.manifest.resumed_from_step = ckpt.step
         self._write_manifest()
         _log.info("Run %s resumed from the Checkpoint at step %d", self.run_id, ckpt.step)
 
@@ -262,10 +265,6 @@ class Trainer:
         return status
 
     def _write_manifest(self) -> None:
-        setattr(self.manifest, "rollbacks", len(self._history))  # noqa: B010
-        setattr(self.manifest, "rollback_history", self._history)  # noqa: B010
-        setattr(self.manifest, "oom_fallbacks", self._oom_fallbacks)  # noqa: B010
-        setattr(self.manifest, "skipped_windows", self._skipped)  # noqa: B010
         self.manifest.write(self.run_dir)
 
     def _train_step(self) -> Trigger | None:
@@ -277,13 +276,22 @@ class Trainer:
             used.append((batch, grad_accum))
             return outcome
 
-        with traced("train.step"):
-            result = oom_fallback(step, self._batch, self._grad_accum)
-        self._step += 1
+        with traced("train.step") as span:
+            # The out-of-memory fallback applies once per Run.
+            fallback = not self.manifest.oom_fallbacks
+            result = oom_fallback(step, self._batch, self._grad_accum, allow_fallback=fallback)
+            self._step += 1
+            metrics = {
+                "train.loss": result.loss,
+                "train.grad_norm": result.grad_norm,
+                "train.lr": result.lr,
+            }
+            finite = {k: v for k, v in metrics.items() if isfinite(v)}
+            span.set_attributes({"step": self._step, **finite})
         if used[-1] != (self._batch, self._grad_accum):
             self._batch, self._grad_accum = used[-1]
-            self._oom_fallbacks.append(
-                {"step": self._step, "batch": self._batch, "grad_accum": self._grad_accum}
+            self.manifest.oom_fallbacks.append(
+                OOMFallback(step=self._step, batch=self._batch, grad_accum=self._grad_accum)
             )
             _log.warning(
                 "CUDA out of memory at step %d: continuing with batch %d and grad_accum %d",
@@ -292,20 +300,15 @@ class Trainer:
                 self._grad_accum,
             )
             self._write_manifest()
-        metrics = {
-            "train.loss": result.loss,
-            "train.grad_norm": result.grad_norm,
-            "train.lr": result.lr,
-        }
-        record_metrics({k: v for k, v in metrics.items() if isfinite(v)})
+        record_metrics(finite)
         self.tracker.log_metrics(metrics, self._step)
-        self._window.append(
+        self._metrics_window.append(
             {"step": self._step} | {k: v if isfinite(v) else str(v) for k, v in metrics.items()}
         )
         return self.monitor.observe_step(self._step, result.loss, result.grad_norm)
 
     def _evaluate(self) -> EvalResult:
-        result = self.evaluator(self.backend, self.cfg, self.data.heldout, self.data.tasks)
+        result = evaluate(self.backend, self.cfg, self.data.heldout, self.data.tasks)
         self.tracker.log_metrics(
             {f"eval.{key}": value for key, value in result.metrics().items()}, self._step
         )
@@ -333,7 +336,7 @@ class Trainer:
     def _rollback(self, trigger: Trigger) -> bool:
         """Restore the latest good Checkpoint, or report False once Rollbacks run out."""
         limit = self.cfg.degradation.max_rollbacks
-        if len(self._history) >= limit:
+        if len(self._rollback_history) >= limit:
             self._file_incident("critical", trigger, None, f"Run failed after {limit} Rollbacks")
             return False
         with traced("rollback") as span:
@@ -343,17 +346,17 @@ class Trainer:
             end = self._batches.position
             self._restore(ckpt)
             window = (self._batches.position, end)
-            self._history.append(
-                {
-                    "trigger": trigger.kind,
-                    "step": trigger.step,
-                    "restored_step": ckpt.step,
-                    "lr": self.cfg.train.lr * 0.5 ** (len(self._history) + 1),
-                    "skipped_window": list(window),
-                }
+            self._rollback_history.append(
+                RollbackRecord(
+                    trigger=trigger.kind,
+                    step=trigger.step,
+                    restored_step=ckpt.step,
+                    lr=self._lr_after(len(self._rollback_history) + 1),
+                    skipped_window=window,
+                )
             )
             self.backend.set_lr(self._lr)
-            self._skipped.append(window)
+            self.manifest.skipped_windows.append(window)
             self._batches.skip_window(*window)
             self.monitor.reset_after_rollback()
             span.set_attribute("restored_step", ckpt.step)
@@ -363,7 +366,7 @@ class Trainer:
             "warn",
             trigger,
             ckpt.uri,
-            f"Rollback {len(self._history)} of {limit}: restored the Checkpoint at step "
+            f"Rollback {len(self._rollback_history)} of {limit}: restored the Checkpoint at step "
             f"{ckpt.step}, halved the learning rate to {self._lr:g} and skipped data "
             f"batches {window[0]}-{window[1]}",
         )
@@ -381,8 +384,8 @@ class Trainer:
             severity=severity,
             step=trigger.step if trigger else self._step,
             triggers=[trigger] if trigger else [],
-            rollback_history=list(self._history),
-            metrics_window=list(self._window),
+            rollback_history=[record.model_dump() for record in self._rollback_history],
+            metrics_window=list(self._metrics_window),
             checkpoint_used=checkpoint_used,
             config_hash=self.manifest.config_hash,
             git_sha=self.manifest.git_sha,
@@ -394,7 +397,10 @@ class Trainer:
         self._deliveries.submit(self._deliver, incident)
         self._incidents += 1
         try:
-            counts = {"rollbacks": float(len(self._history)), "incidents": float(self._incidents)}
+            counts = {
+                "rollbacks": float(len(self._rollback_history)),
+                "incidents": float(self._incidents),
+            }
             self.tracker.log_metrics(counts, incident.step)
         except Exception:
             _log.exception("Incident %s could not be tracked", incident.id)
@@ -423,34 +429,19 @@ def new_run_id() -> str:
 
 def train(
     cfg: RunConfig,
-    backend: str = "mock",
+    backend: BackendName = BackendName.mock,
     *,
     run_id: str | None = None,
     runs_dir: Path = Path("runs"),
-    reporter: IncidentReporter | None = None,
-    tracker: Tracker | None = None,
 ) -> TrainResult:
     """Start a Run, or resume the Run named by run_id, with the named Backend."""
     run_id = new_run_id() if run_id is None else check_run_id(run_id)
-    store_type: Callable[..., CheckpointStore] = CheckpointStore
-    if backend == "mock" and cfg.faults.corrupt_step:
-        store_type = partial(CorruptingCheckpointStore, faults=cfg.faults)
-    store = store_type(
-        cfg.checkpoint.uri,
-        run_id=run_id,
-        config_hash=cfg.config_hash(),
-        keep_last=cfg.checkpoint.keep_last,
-        keep_best=cfg.checkpoint.keep_best,
-    )
-    data = RunData.load(cfg, mock=backend == "mock")
     trainer = Trainer(
         cfg,
         get_backend(backend, cfg),
-        data,
-        store,
+        RunData.load(cfg, backend),
+        checkpoint_store(backend, cfg, run_id),
         run_id=run_id,
         runs_dir=runs_dir,
-        reporter=reporter,
-        tracker=tracker,
     )
     return TrainResult(run_id, trainer.run(), trainer.run_dir)

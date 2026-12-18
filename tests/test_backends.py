@@ -6,7 +6,7 @@ from statistics import mean, stdev
 
 import pytest
 
-from qwenft.backends import MockBackend, StepResult, get_backend
+from qwenft.backends import BackendName, MockBackend, StepResult, get_backend
 from qwenft.config import FaultPlan, TrainConfig, load_config
 from qwenft.resilience import FatalError, OOMError, oom_fallback
 
@@ -93,6 +93,8 @@ def test_rollback_does_not_repeat_transient_faults(tmp_path: Path) -> None:
     backend.save_adapter(tmp_path)
     assert math.isnan(backend.train_step(BATCH).loss)
     assert backend.train_step(BATCH).grad_norm > 10
+    with pytest.raises(OOMError):
+        backend.train_step(BATCH, microbatch_size=1, grad_accum=8)
     backend.train_step(BATCH, microbatch_size=1, grad_accum=8)
     backend.load_adapter(tmp_path)
     clean = MockBackend()
@@ -113,7 +115,7 @@ def test_persistent_spike_still_exceeds_three_sigma_after_rollback(tmp_path: Pat
 
 def test_mock_generation_and_token_counts_with_and_without_thinking() -> None:
     cfg = load_config("qwen3-14b", ["train.lr=0.001"])
-    backend = get_backend("mock", cfg)
+    backend = get_backend(BackendName.mock, cfg)
     backend.load(cfg.model)
     backend.prepare_lora(cfg.model.lora)
     assert backend.train_step(BATCH).lr == 0.001
@@ -134,6 +136,15 @@ def test_mock_exports_artifacts(kind: str, tmp_path: Path) -> None:
         resumed = MockBackend()
         resumed.load_adapter(path)
         assert resumed.train_step(BATCH) == backend.train_step(BATCH)
+
+
+def test_oom_at_listed_steps_on_their_first_attempt() -> None:
+    backend = MockBackend(faults=FaultPlan(oom_step=[1, 3]))
+    for step in (1, 2, 3):
+        if step in (1, 3):
+            with pytest.raises(OOMError):
+                backend.train_step(BATCH, microbatch_size=1)
+        backend.train_step(BATCH, microbatch_size=1)
 
 
 def test_oom_with_single_row_exhausts_retry() -> None:
