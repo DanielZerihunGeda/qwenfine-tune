@@ -3,7 +3,7 @@
 import logging
 import re
 from collections import deque
-from collections.abc import Callable, Sequence
+from collections.abc import Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -18,7 +18,6 @@ from pydantic import JsonValue
 from qwenft.backends import (
     Backend,
     BackendName,
-    Batch,
     StepResult,
     checkpoint_store,
     get_backend,
@@ -36,7 +35,6 @@ from qwenft.observability import (
     RollbackRecord,
     RunManifest,
     RunStatus,
-    Tracker,
     current_trace_id,
     make_tracker,
     record_metrics,
@@ -49,8 +47,6 @@ from qwenft.resilience import FatalError, oom_fallback
 _log = logging.getLogger(__name__)
 
 CONFIG_FILE = "config.json"
-
-Evaluator = Callable[[Backend, RunConfig, Batch, Sequence[Task]], EvalResult]
 
 
 @dataclass(frozen=True)
@@ -93,9 +89,6 @@ class Trainer:
         *,
         run_id: str,
         runs_dir: Path = Path("runs"),
-        reporter: IncidentReporter | None = None,
-        tracker: Tracker | None = None,
-        evaluator: Evaluator = evaluate,
     ) -> None:
         self.cfg = cfg
         self.backend = backend
@@ -103,9 +96,8 @@ class Trainer:
         self.store = store
         self.run_id = run_id
         self.run_dir = runs_dir / run_id
-        self.reporter = reporter or IncidentReporter.from_config(cfg, runs_dir)
-        self.tracker = tracker or make_tracker(cfg, run_id)
-        self.evaluator = evaluator
+        self.reporter = IncidentReporter.from_config(cfg, runs_dir)
+        self.tracker = make_tracker(cfg, run_id)
         self.monitor = DegradationMonitor(cfg.degradation)
         train = cfg.train
         self._step = 0
@@ -262,9 +254,16 @@ class Trainer:
             used.append((batch, grad_accum))
             return outcome
 
-        with traced("train.step"):
+        with traced("train.step") as span:
             result = oom_fallback(step, self._batch, self._grad_accum)
-        self._step += 1
+            self._step += 1
+            metrics = {
+                "train.loss": result.loss,
+                "train.grad_norm": result.grad_norm,
+                "train.lr": result.lr,
+            }
+            finite = {k: v for k, v in metrics.items() if isfinite(v)}
+            span.set_attributes({"step": self._step, **finite})
         if used[-1] != (self._batch, self._grad_accum):
             self._batch, self._grad_accum = used[-1]
             self.manifest.oom_fallbacks.append(
@@ -277,12 +276,7 @@ class Trainer:
                 self._grad_accum,
             )
             self._write_manifest()
-        metrics = {
-            "train.loss": result.loss,
-            "train.grad_norm": result.grad_norm,
-            "train.lr": result.lr,
-        }
-        record_metrics({k: v for k, v in metrics.items() if isfinite(v)})
+        record_metrics(finite)
         self.tracker.log_metrics(metrics, self._step)
         self._metrics_window.append(
             {"step": self._step} | {k: v if isfinite(v) else str(v) for k, v in metrics.items()}
@@ -290,7 +284,7 @@ class Trainer:
         return self.monitor.observe_step(self._step, result.loss, result.grad_norm)
 
     def _evaluate(self) -> EvalResult:
-        result = self.evaluator(self.backend, self.cfg, self.data.heldout, self.data.tasks)
+        result = evaluate(self.backend, self.cfg, self.data.heldout, self.data.tasks)
         self.tracker.log_metrics(
             {f"eval.{key}": value for key, value in result.metrics().items()}, self._step
         )
@@ -415,8 +409,6 @@ def train(
     *,
     run_id: str | None = None,
     runs_dir: Path = Path("runs"),
-    reporter: IncidentReporter | None = None,
-    tracker: Tracker | None = None,
 ) -> TrainResult:
     """Start a Run, or resume the Run named by run_id, with the named Backend."""
     run_id = new_run_id() if run_id is None else check_run_id(run_id)
@@ -427,7 +419,5 @@ def train(
         checkpoint_store(backend, cfg, run_id),
         run_id=run_id,
         runs_dir=runs_dir,
-        reporter=reporter,
-        tracker=tracker,
     )
     return TrainResult(run_id, trainer.run(), trainer.run_dir)

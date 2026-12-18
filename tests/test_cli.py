@@ -1,9 +1,6 @@
 import json
 import os
-import subprocess
-import sys
 from importlib.metadata import version
-from pathlib import Path
 
 import pytest
 from typer.testing import CliRunner
@@ -178,32 +175,12 @@ def test_invalid_config_exits_with_code_2_before_any_work(tmp_path, args):
     assert not (tmp_path / "runs").exists()
 
 
-INTERRUPTING_GH = """#!/bin/sh
-# Interrupt the Run (like Ctrl-C or a lost Colab runtime) at its first Incident.
-if [ ! -e "$FAKE_GH_LOG.interrupted" ]; then
-    touch "$FAKE_GH_LOG.interrupted"
-    kill -INT "$PPID"
-fi
-echo "$@" >> "$FAKE_GH_LOG"
-"""
-
-
 def test_interrupted_run_resumes_from_its_latest_checkpoint(tmp_path):
-    (tmp_path / "bin" / "gh").write_text(INTERRUPTING_GH)
-    args = [
-        "--resume",
-        "interrupted",
-        "--set",
-        "train.max_steps=5000",
-        "--set",
-        "faults.nan_step=7",
-        "--set",
-        "observability.github_issues=true",
-    ]
-    command = [str(Path(sys.executable).with_name("qwenft")), *train_args(tmp_path, *args)]
-    first = subprocess.run(command, capture_output=True, text=True, timeout=120, check=False)
+    # The fault plan interrupts the Run like Ctrl-C or a lost Colab runtime after 13 steps.
+    args = ["--resume", "interrupted", "--set", "faults.interrupt_after_steps=13"]
+    first = train(tmp_path, *args)
 
-    assert first.returncode == 1, (first.returncode, first.stdout, first.stderr)
+    assert first.exit_code == 1, first.output
     assert "--resume interrupted" in first.stderr
     assert run_json(tmp_path, "interrupted")["status"] == "INTERRUPTED"
 
@@ -212,7 +189,7 @@ def test_interrupted_run_resumes_from_its_latest_checkpoint(tmp_path):
     assert result.exit_code == 0, result.output
     data = run_json(tmp_path, "interrupted")
     assert data["status"] == "SUCCEEDED"
-    assert data["resumed_from_step"] >= 5
+    assert data["resumed_from_step"] == 10
 
 
 def test_secrets_never_appear_in_any_output(tmp_path, monkeypatch):

@@ -131,7 +131,11 @@ class GateConfig(_Config):
 
 
 class FaultPlan(_Config):
-    """Optional one-based step numbers for the mock Backend. Spike end is exclusive."""
+    """Optional one-based step numbers for the mock Backend. Spike end is exclusive.
+
+    interrupt_after_steps raises KeyboardInterrupt, like Ctrl-C or a lost runtime, once the
+    Backend has trained that many steps. A resumed Run has a new Backend that counts again.
+    """
 
     nan_step: PositiveInt | None = None
     spike_start: PositiveInt | None = None
@@ -140,6 +144,7 @@ class FaultPlan(_Config):
     oom_step: PositiveInt | None = None
     oom_threshold: NonNegativeInt = 1
     corrupt_step: PositiveInt | None = None
+    interrupt_after_steps: PositiveInt | None = None
 
 
 class CheckpointConfig(_Config):

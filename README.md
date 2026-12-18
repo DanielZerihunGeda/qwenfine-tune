@@ -159,8 +159,9 @@ uv run qwenft train --model qwen3-14b --backend mock --set observability.github_
 uv run qwenft train --model qwen3-14b --backend mock --set observability.github_issues=false --set faults.spike_start=12 --set train.max_steps=80
 ```
 
-The fault plan also has `faults.oom_step`, `faults.grad_norm_step` and
-`faults.corrupt_step` (corrupt the Checkpoint saved at that step).
+The fault plan also has `faults.oom_step`, `faults.grad_norm_step`, `faults.corrupt_step`
+(corrupt the Checkpoint saved at that step) and `faults.interrupt_after_steps` (stop like
+Ctrl-C after that many steps, to rehearse a resume).
 
 ## Development
 
